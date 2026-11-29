@@ -2,7 +2,7 @@
 
 `merge.yml`'s `run:` blocks are taken from the file and run as they stand, with `gh` and the
 validator's interpreter replaced by stand-ins on a repository held in a JSON file: commits, trees,
-`main`, the merge queue, and the last direct push. Nothing here reaches the network.
+`main` and the merge queue. Nothing here reaches the network.
 """
 
 import json
@@ -117,8 +117,6 @@ if url == "graphql":
     out({"data": {"repository": {"mergeQueue": {"entries": {
         "totalCount": q["total"], "nodes": [{"enqueuedAt": q["oldest"]}] if q["total"] else []}}}}})
 rest = path.split("/", 3)[3]
-if rest == "activity":
-    out([{"timestamp": s["pushed"]}] if s["pushed"] else [])
 if rest.startswith("contents/"):
     found = blob(query["ref"], rest[len("contents/"):])
     if not found:
@@ -134,9 +132,14 @@ if rest == "commits/main":
     out({"sha": s["main"]})
 if rest.startswith("compare/"):
     a, b = rest[len("compare/"):].split("...")
-    out({"status": "ahead" if a in history(b) else "diverged"})
+    ta, tb = (s["trees"][s["commits"][c]["tree"]] for c in (a, b))
+    files = [{"filename": f} for f in sorted(set(ta) | set(tb)) if ta.get(f) != tb.get(f)]
+    out({"status": "ahead" if a in history(b) else "diverged", "files": files})
 if rest.startswith("git/commits/"):
-    out({"tree": {"sha": s["commits"][rest.rsplit("/", 1)[1]]["tree"]}})
+    found = s["commits"].get(rest.rsplit("/", 1)[1])
+    if not found:
+        fail("gh: Not Found (HTTP 404)")
+    out({"tree": {"sha": found["tree"]}, "parents": [{"sha": p} for p in found["parents"]]})
 if rest == "git/trees":
     body = json.load(sys.stdin)
     tree = dict(s["trees"][body["base_tree"]])
@@ -155,7 +158,7 @@ if rest == "git/refs/heads/main":
     assert f["force"] == "false", f
     if s.get("race"):  # something else lands first, once
         s["main"] = s.pop("race")
-    if s["commits"][f["sha"]]["parents"] != [s["main"]]:
+    if f["sha"] == s["main"] or s["main"] not in history(f["sha"]):
         fail("gh: Update is not a fast forward (HTTP 422)")
     s["main"] = f["sha"]
     s["moves"] += 1
@@ -216,7 +219,7 @@ class Repo:
         self.m0 = self.sha("m0")
         tree = {f"TauCetiRoadmap/{a}/README.md": self.sha(f"readme{a}") for a in areas}
         self.state = {
-            "n": 0, "calls": [], "prs": {}, "moves": 0, "pushed": "",
+            "n": 0, "calls": [], "prs": {}, "moves": 0,
             "queue": {"total": 0, "oldest": ""},
             "trees": {"t0": tree},
             "commits": {self.m0: {"tree": "t0", "parents": [], "message": "base", "date": "2026-11-01T00:00:00Z"}},
@@ -254,7 +257,7 @@ class Repo:
             env={"PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}", "FAKE_STATE": str(self.tmp / "state.json"),
                  "GITHUB_OUTPUT": str(output), "REPO": "TauCetiProject/TauCetiRoadmap", "GH_TOKEN": "t",
                  "QUEUE_TOKEN": "q", "ROADMAP_DIR": "TauCetiRoadmap", "COMPLETED_DIR": "Completed",
-                 "HOLD_WHILE_QUEUE_BUSY": "false", "QUEUE_STALE_SECONDS": "7200", "LAND_AFTER_PUSH_SECONDS": "0",
+                 "HOLD_WHILE_QUEUE_BUSY": "false", "QUEUE_STALE_SECONDS": "7200", "ONTO": "",
                  **{k: v if isinstance(v, str) else json.dumps(v) for k, v in env.items()}})
         self.state = json.loads((self.tmp / "state.json").read_text())
         outputs = dict(line.split("=", 1) for line in output.read_text().splitlines() if "=" in line)
@@ -328,24 +331,83 @@ def test_main_moving_before_the_swap_rebuilds_the_commit_on_it():
     assert len(json.loads(out["reports"])) == 2 and repo.state["moves"] == 1
 
 
-def test_a_busy_queue_holds_every_report_unless_main_was_just_pushed():
+def test_a_busy_queue_holds_everything_until_it_is_stale():
     repo = Repo()
     m0 = repo.m0
+    sync = repo.commit_on_main({"README.md": Repo.sha("regenerated")})
     repo.state["queue"] = {"total": 4, "oldest": iso(600)}
-    repo.state["pushed"] = iso(900)
-    reports = [repo.report(1, "Alpha"), repo.report(2, "Beta")]
-    proc, out = repo.land(reports, HOLD_WHILE_QUEUE_BUSY="true", LAND_AFTER_PUSH_SECONDS="300")
-    assert out["landed"] == "false" and repo.state["main"] == m0, proc.stdout + proc.stderr
-    assert "held for the merge queue" in proc.stdout
-    repo.state["pushed"] = iso(60)
-    proc, out = repo.land(reports, HOLD_WHILE_QUEUE_BUSY="true", LAND_AFTER_PUSH_SECONDS="300")
-    assert out["landed"] == "true" and repo.state["moves"] == 1, proc.stdout + proc.stderr
-    # Off by default: the same push, and the queue holds.
+    for reports in ([repo.report(1, "Alpha")], []):
+        proc, out = repo.land(reports, ONTO=sync, HOLD_WHILE_QUEUE_BUSY="true")
+        assert out["landed"] == "false" and repo.state["main"] == m0, proc.stdout + proc.stderr
+        assert "held for the merge queue" in proc.stdout
+    repo.state["queue"]["oldest"] = iso(7300)
+    _, out = repo.land([repo.report(1, "Alpha")], HOLD_WHILE_QUEUE_BUSY="true")
+    assert out["landed"] == "true" and repo.state["moves"] == 1
+
+
+def test_the_callers_commit_lands_beneath_the_reports_in_one_move_of_main():
     repo = Repo()
     m0 = repo.m0
-    repo.state.update(queue={"total": 4, "oldest": iso(600)}, pushed=iso(60))
-    _, out = repo.land([repo.report(1, "Alpha")], HOLD_WHILE_QUEUE_BUSY="true")
-    assert out["landed"] == "false" and repo.state["main"] == m0
+    sync = repo.commit_on_main({"README.md": Repo.sha("regenerated")})
+    r = repo.report(1, "Alpha")
+    proc, out = repo.land([r, repo.report(2, "Beta")], ONTO=sync)
+    assert out["landed"] == "true" and repo.state["moves"] == 1, proc.stdout + proc.stderr
+    commit, tree = repo.tip()
+    assert commit["parents"] == [sync] and repo.state["commits"][sync]["parents"] == [m0]
+    assert tree["README.md"] == Repo.sha("regenerated")
+    assert tree["TauCetiRoadmap/Alpha/STATUS.md"] == r["blobs"]["TauCetiRoadmap/Alpha/STATUS.md"]
+    assert [x["pr"] for x in json.loads(out["reports"])] == [1, 2]
+
+
+def test_the_callers_commit_lands_alone_when_no_report_does():
+    for reports in ("", "[]"):
+        repo = Repo()
+        sync = repo.commit_on_main({"README.md": Repo.sha("regenerated")})
+        proc, out = repo.land(reports, ONTO=sync)
+        assert out["landed"] == "true" and repo.state["main"] == sync, proc.stdout + proc.stderr
+        assert out["reports"] == "[]" and out["commit"] == sync and repo.state["moves"] == 1
+    # And with nothing at all to land, `main` stays.
+    repo = Repo()
+    proc, out = repo.land("[]")
+    assert proc.returncode == 0 and out["landed"] == "false" and repo.state["moves"] == 0
+
+
+def test_the_callers_commit_is_left_out_once_main_has_moved():
+    repo = Repo()
+    sync = repo.commit_on_main({"README.md": Repo.sha("regenerated")})
+    repo.state["race"] = repo.commit_on_main({"docs.md": Repo.sha("unrelated")})
+    race = repo.state["race"]
+    proc, out = repo.land([repo.report(1, "Alpha")], ONTO=sync)
+    assert out["landed"] == "true" and "onto left out" in proc.stdout, proc.stdout + proc.stderr
+    commit, tree = repo.tip()
+    assert commit["parents"] == [race] and "README.md" not in tree and repo.state["moves"] == 1
+    # Alone, it does not land at all.
+    repo = Repo()
+    sync = repo.commit_on_main({"README.md": Repo.sha("regenerated")})
+    repo.state["main"] = moved = repo.commit_on_main({"docs.md": Repo.sha("unrelated")})
+    _, out = repo.land("[]", ONTO=sync)
+    assert out["landed"] == "false" and repo.state["main"] == moved
+
+
+def test_a_report_waits_when_the_callers_commit_changes_its_directory():
+    repo = Repo()
+    sync = repo.commit_on_main({"TauCetiRoadmap/Alpha/README.md": Repo.sha("rewritten")})
+    proc, out = repo.land([repo.report(1, "Alpha"), repo.report(2, "Beta")], ONTO=sync)
+    assert [x["pr"] for x in json.loads(out["reports"])] == [2], proc.stdout + proc.stderr
+    assert "#1: " in proc.stdout and "this report waits" in proc.stdout
+    commit, tree = repo.tip()
+    assert commit["parents"] == [sync] and "TauCetiRoadmap/Alpha/STATUS.md" not in tree
+
+
+def test_the_callers_commit_must_be_a_full_commit_id():
+    repo = Repo()
+    m0 = repo.m0
+    for bad in ("main", "abc1234", "f" * 40 + " x"):
+        proc, out = repo.land([repo.report(1, "Alpha")], ONTO=bad)
+        assert proc.returncode != 0 and "landed" not in out and repo.state["main"] == m0, bad
+    # A full id that names no commit is left out, and the report lands without it.
+    proc, out = repo.land([repo.report(1, "Alpha")], ONTO="f" * 40)
+    assert out["landed"] == "true" and repo.tip()[0]["parents"] == [m0], proc.stdout + proc.stderr
 
 
 def test_the_write_job_refuses_reports_that_are_not_one_area_and_its_two_files():

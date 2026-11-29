@@ -82,10 +82,17 @@ has the message it always had.
 
 This matters to a repository with a merge queue, where every move of `main` outside the queue restarts
 every merge group. `hold_while_queue_busy` keeps reports from doing that while the queue holds
-entries. `land_after_push_seconds` lets them through for that long after a direct push to `main`,
-which has just restarted the groups anyway: a caller that already pushes to `main` after its merges
-(a generated index, say) can run the gate on the open reports when that push is done, and the
-landing then costs the queue at most that many seconds of building.
+entries.
+
+A caller that puts commits of its own on `main` (a generated index, say) hands the gate that commit as
+`onto` instead of pushing it: a commit it has made on the tip of `main`, as an object only. The
+gate builds the reports' commit on top and moves `main` once, to both. `onto` lands alone when no
+report does, with `prs: '[]'` if there are none to offer, and whatever became of the validation. It
+is left out once `main` has moved, since it was generated from the `main` it names as its parent;
+the caller's next run makes a fresh one. A report whose directory `onto` changes waits. The gate
+does not look at what `onto` contains, so it must be the caller's own commit, never one a pull
+request names. `hold_while_queue_busy` holds `onto` as it holds reports; a caller whose own push
+would have gone ahead regardless leaves it off for that run.
 
 ## A standing invariant: `main` must never rewind
 
