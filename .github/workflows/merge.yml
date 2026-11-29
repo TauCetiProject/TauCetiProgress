@@ -55,9 +55,18 @@ on:
         type: string
         default: progress-history.json
       pr:
-        description: The pull request number to consider.
-        required: true
+        description: The pull request number to consider. Give this or `prs`.
+        required: false
+        default: 0
         type: number
+      prs:
+        description: >
+          A JSON list of one to fifty pull request numbers, in the order to prefer them. Each is
+          judged on its own, and those allowed land together: one commit, so one move of `main`,
+          whatever their number. Of two for the same roadmap directory only the first can land.
+        required: false
+        default: ''
+        type: string
       progress_ref:
         description: The TauCetiProgress ref to validate with (must equal the `uses:` SHA).
         required: true
@@ -91,6 +100,15 @@ on:
           is taken to be stuck for other reasons and does not hold a report back.
         required: false
         default: 7200
+        type: number
+      land_after_push_seconds:
+        description: >
+          With `hold_while_queue_busy`: a busy queue does not hold reports back while the last
+          direct push to `main` is younger than this. That push restarted every merge group, so
+          until the groups have run for longer than this a landing costs them at most this much.
+          0 turns it off.
+        required: false
+        default: 0
         type: number
     secrets:
       APP_PRIVATE_KEY:
@@ -130,12 +148,7 @@ jobs:
       contents: read
       pull-requests: write
     outputs:
-      verdict: ${{ steps.gate.outputs.verdict }}
-      head_sha: ${{ steps.gate.outputs.head_sha }}
-      main_sha: ${{ steps.gate.outputs.main_sha }}
-      area: ${{ steps.gate.outputs.area }}
-      parent: ${{ steps.gate.outputs.parent }}
-      blobs: ${{ steps.gate.outputs.blobs }}
+      reports: ${{ steps.gate.outputs.reports }}
       roadmap_dir: ${{ steps.gate.outputs.roadmap_dir }}
       completed_dir: ${{ steps.gate.outputs.completed_dir }}
     steps:
@@ -207,92 +220,105 @@ jobs:
       # No checkout of the roadmap repository at all. The collector reads current `main` and the head
       # through the API at pinned SHAs, so there is no working tree that could drift from what is
       # validated, and nothing from the pull request ever touches this runner's disk.
-      - name: Collect the pull request, pinned to immutable SHAs
-        id: collect
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ inputs.pr }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          "$PROGRESS_VALIDATOR_PYTHON" validator/.github/scripts/collect.py \
-            --repo "$REPO" --pr "$PR" --out bundle.json
-
-      # The gate. Exit 0 allows, exit 3 is a considered refusal, anything else is a crash. A crash
-      # must NOT read as a refusal: the two are different, and conflating them turns an unexpected
-      # failure into a quiet no-op. Note 3 rather than 2, because `argparse` exits 2 on a usage
-      # error; and the exit code must AGREE with the output, so a refusal also has to say REFUSED.
-      - name: Run the gate
-        id: gate
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set +e
-          "$PROGRESS_VALIDATOR_PYTHON" -c 'import sys; sys.path.insert(0, "validator"); from progress.gate import main; sys.exit(main())' \
-            --bundle bundle.json --result result.json > gate.out 2>&1
-          rc=$?
-          cat gate.out
-          {
-            echo "head_sha=$("$PROGRESS_VALIDATOR_PYTHON" -c 'import json;print(json.load(open("bundle.json")).get("head_sha",""))')"
-            echo "main_sha=$("$PROGRESS_VALIDATOR_PYTHON" -c 'import json;print(json.load(open("bundle.json")).get("main_sha",""))')"
-            echo "area=$("$PROGRESS_VALIDATOR_PYTHON" -c 'import json,re;a=json.load(open("bundle.json")).get("area","");print(a if re.fullmatch(r"[A-Za-z0-9]+", a or "") else "")')"
-            echo "roadmap_dir=${TAUCETI_ROADMAP_DIR:-TauCetiRoadmap}"
-            echo "completed_dir=${TAUCETI_COMPLETED_DIR:-Completed}"
-          } >> "$GITHUB_OUTPUT"
-          if [ "$rc" -eq 0 ]; then
-            {
-              echo "parent=$(jq -r .parent result.json)"
-              echo "blobs=$(jq -c .blobs result.json)"
-              echo "verdict=allow"
-            } >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [ "$rc" -eq 3 ] && head -n1 gate.out | grep -q '^REFUSED: '; then
-            echo "verdict=refuse" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "::error title=progress gate crashed::exit $rc — see the log above"
-          exit "$rc"
-
+      #
+      # The gate, once per report. Exit 0 allows, exit 3 is a considered refusal, anything else is a
+      # crash. A crash must NOT read as a refusal: the two are different, and conflating them turns an
+      # unexpected failure into a quiet no-op. Note 3 rather than 2, because `argparse` exits 2 on a
+      # usage error; and the exit code must AGREE with the output, so a refusal also has to say
+      # REFUSED.
+      #
+      # A crash on one report fails this step but not the reports judged with it: anyone may open a
+      # report, so one that crashes the gate would otherwise hold back every report offered beside it.
+      #
       # A refusal is a normal outcome (a human pull request touching these paths, say), so it leaves
-      # a comment and stops rather than failing the run.
+      # a comment and the step goes on.
       #
       # The refusal text quotes attacker-controlled strings -- a path from the diff, for instance --
-      # so it is passed through `env:` and printed with printf. Interpolating `${{ }}` straight into
-      # `run:` would splice that text into the shell, and this job holds a token.
+      # so it is printed with printf from a file. Interpolating `${{ }}` straight into `run:` would
+      # splice that text into the shell, and this job holds a token.
       #
       # The comment ends with the head that was refused, as a line the reader does not see. A caller
       # that offers open reports again on a schedule reads it to tell a refused head from one pushed
       # since; the comment alone does not say, and runs overlap, so "the refusal written during my
       # run" is not a safe guess. It is the last line because nothing quoted can stand there: the
       # quoted text ends inside the code block, before the closing sentence.
-      - name: Explain a refusal on the pull request
-        if: steps.gate.outputs.verdict == 'refuse'
+      - name: Collect and judge each report, pinned to immutable SHAs
+        id: gate
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ inputs.pr }}
+          PRS: ${{ inputs.prs }}
           REPO: ${{ github.repository }}
-          HEAD_SHA: ${{ steps.gate.outputs.head_sha }}
         run: |
-          set -euo pipefail
-          {
-            printf 'The automated progress gate did not merge this pull request.\n\n```\n'
-            sed -n 's/^REFUSED: //p' gate.out
-            printf '```\n\nIt is left for a human to review.\n'
-            if [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-              printf '\n<!-- progress-gate-refused-head: %s -->\n' "$HEAD_SHA"
+          set -uo pipefail
+          if ! numbers="$(jq -ec '
+                 if type == "array" and length >= 1 and length <= 50
+                    and all(.[]; type == "number" and . == floor and . > 0)
+                 then reduce .[] as $n ([]; if index($n) then . else . + [$n] end)
+                 else error("not a list of 1 to 50 pull request numbers") end' <<< "${PRS:-[$PR]}")"; then
+            echo "::error title=bad input::give \`pr\`, or \`prs\` as a JSON list of 1 to 50 pull request numbers"
+            exit 1
+          fi
+          : > allowed.jsonl
+          crashed=0
+          for pr in $(jq -r '.[]' <<< "$numbers"); do
+            echo "::group::#$pr"
+            rm -f bundle.json result.json gate.out refusal.md
+            if ! "$PROGRESS_VALIDATOR_PYTHON" validator/.github/scripts/collect.py \
+                   --repo "$REPO" --pr "$pr" --out bundle.json; then
+              echo "::endgroup::"
+              echo "::error title=progress gate crashed::#$pr could not be collected -- see the log above"
+              crashed=1
+              continue
             fi
-          } > refusal.md
-          printf 'gate refused:\n'
-          cat refusal.md
-          # Best effort. A refusal is a normal outcome, so failing to describe it must not turn the
-          # run red -- the verdict is already recorded in the job output either way.
-          gh pr comment "$PR" --repo "$REPO" --body-file refusal.md \
-            || echo "::warning title=refusal not posted::could not comment on #$PR" 
+            "$PROGRESS_VALIDATOR_PYTHON" -c 'import sys; sys.path.insert(0, "validator"); from progress.gate import main; sys.exit(main())' \
+              --bundle bundle.json --result result.json > gate.out 2>&1
+            rc=$?
+            cat gate.out
+            echo "::endgroup::"
+            if [ "$rc" -eq 0 ]; then
+              if ! jq -c --argjson pr "$pr" --slurpfile result result.json '
+                     {pr: $pr, head_sha: (.head_sha // ""), main_sha: (.main_sha // ""),
+                      area: (.area // "" | if type == "string" and test("^[A-Za-z0-9]+$") then . else "" end),
+                      parent: $result[0].parent, blobs: $result[0].blobs}' bundle.json >> allowed.jsonl; then
+                echo "::error title=progress gate crashed::#$pr was allowed but its result could not be read"
+                crashed=1
+              fi
+              continue
+            fi
+            if [ "$rc" -ne 3 ] || ! head -n1 gate.out | grep -q '^REFUSED: '; then
+              echo "::error title=progress gate crashed::#$pr: exit $rc -- see the log above"
+              crashed=1
+              continue
+            fi
+            head_sha="$(jq -r '.head_sha // ""' bundle.json)"
+            {
+              printf 'The automated progress gate did not merge this pull request.\n\n```\n'
+              sed -n 's/^REFUSED: //p' gate.out
+              printf '```\n\nIt is left for a human to review.\n'
+              if [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+                printf '\n<!-- progress-gate-refused-head: %s -->\n' "$head_sha"
+              fi
+            } > refusal.md
+            printf 'gate refused #%s:\n' "$pr"
+            cat refusal.md
+            # Best effort. A refusal is a normal outcome, so failing to describe it must not turn the
+            # run red.
+            gh pr comment "$pr" --repo "$REPO" --body-file refusal.md \
+              || echo "::warning title=refusal not posted::could not comment on #$pr"
+          done
+          {
+            echo "reports=$(jq -sc . allowed.jsonl)"
+            echo "roadmap_dir=${TAUCETI_ROADMAP_DIR:-TauCetiRoadmap}"
+            echo "completed_dir=${TAUCETI_COMPLETED_DIR:-Completed}"
+          } >> "$GITHUB_OUTPUT"
+          exit "$crashed"
 
   merge:
     needs: validate
-    if: needs.validate.outputs.verdict == 'allow' && inputs.dry_run == false
+    # `!cancelled()`, not the default: `validate` fails when a report crashed the gate, and the
+    # reports it allowed still land.
+    if: ${{ !cancelled() && inputs.dry_run == false && needs.validate.outputs.reports != '' && needs.validate.outputs.reports != '[]' }}
     runs-on: ${{ fromJSON(inputs.runs_on) }}
     steps:
       # Minted only after validation succeeded, and scoped to this repository.
@@ -326,44 +352,49 @@ jobs:
       # written in, by the ids the gate computed from the bytes it checked. So the head does not need
       # to contain current `main`, and nothing that landed since it was built is touched.
       #
-      # `main` may move while this runs. The verdict read `main` in exactly four places: the two
-      # files (the append-only baseline and the cursor), README.md (that the roadmap exists), and the
-      # date `PROGRESS.md` last changed (the cadence). If all four read the same on the new `main`,
-      # the verdict is the same there, so the commit is rebuilt on it and swapped again. If any
-      # differs, it stops.
+      # `main` may move while this runs. The verdict on a report read `main` in exactly four places:
+      # the two files (the append-only baseline and the cursor), README.md (that the roadmap exists),
+      # and the date `PROGRESS.md` last changed (the cadence). A report whose four read the same on
+      # the new `main` has the same verdict there and goes into the commit rebuilt on it. One whose
+      # four differ is left out, and its pull request stays open.
+      #
+      # All the reports of one run go into ONE commit. What a landing costs the repository's merge
+      # queue is paid per move of `main`, not per report, and the announcer reads every `PROGRESS.md`
+      # a commit changed.
       - name: Land the validated blobs by compare-and-swap on refs/heads/main
         id: land
         env:
           GH_TOKEN: ${{ steps.token.outputs.token }}
-          PR: ${{ inputs.pr }}
           REPO: ${{ github.repository }}
-          HEAD_SHA: ${{ needs.validate.outputs.head_sha }}
-          MAIN_SHA: ${{ needs.validate.outputs.main_sha }}
-          AREA: ${{ needs.validate.outputs.area }}
-          PARENT: ${{ needs.validate.outputs.parent }}
-          BLOBS: ${{ needs.validate.outputs.blobs }}
+          REPORTS: ${{ needs.validate.outputs.reports }}
           ROADMAP_DIR: ${{ needs.validate.outputs.roadmap_dir }}
           COMPLETED_DIR: ${{ needs.validate.outputs.completed_dir }}
           HOLD_WHILE_QUEUE_BUSY: ${{ inputs.hold_while_queue_busy }}
           QUEUE_STALE_SECONDS: ${{ inputs.queue_stale_seconds }}
+          LAND_AFTER_PUSH_SECONDS: ${{ inputs.land_after_push_seconds }}
           # The queue is read with the job's own read-only token, not the App token: the App token
           # is minted for writing, and nothing here should depend on what else it may read.
           QUEUE_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
 
-          # Re-checked here rather than trusted, because this job holds the write token.
-          if ! [[ "$AREA" =~ ^[A-Za-z0-9]+$ ]] \
-             || { [ "$PARENT" != "$ROADMAP_DIR" ] && [ "$PARENT" != "$COMPLETED_DIR" ]; }; then
-            echo "::error title=bad validate outputs::area is not alphanumeric or parent is not a roadmap root"
-            exit 1
-          fi
-          dir="$PARENT/$AREA"
-          entries="$(jq -ec --arg dir "$dir" '
-            if (type == "object") and (keys == [$dir + "/PROGRESS.md", $dir + "/STATUS.md"])
-               and all(.[]; type == "string" and test("^[0-9a-f]{40}$"))
-            then [to_entries[] | {path: .key, mode: "100644", type: "blob", sha: .value}]
-            else error("the validated blobs are not exactly this area'"'"'s two files") end' <<< "$BLOBS")"
+          # Re-checked here rather than trusted, because this job holds the write token. One report
+          # per directory: of two offered for the same one only the first is taken, since the second
+          # was validated against files the first replaces.
+          reports="$(jq -ec --arg active "$ROADMAP_DIR" --arg completed "$COMPLETED_DIR" '
+            def sha: type == "string" and test("^[0-9a-f]{40}$");
+            if type == "array" and length >= 1 and length <= 50 then .
+            else error("validate did not give a list of 1 to 50 reports") end
+            | map(if (.pr | type == "number") and (.area | type == "string" and test("^[A-Za-z0-9]+$"))
+                     and (.parent == $active or .parent == $completed)
+                     and (.head_sha | sha) and (.main_sha | sha) and (.blobs | type == "object")
+                  then . + {dir: (.parent + "/" + .area)}
+                  else error("area is not alphanumeric, parent is not a roadmap root, or a commit id is missing") end
+                  | if (.blobs | keys) == [.dir + "/PROGRESS.md", .dir + "/STATUS.md"] and all(.blobs[]; sha)
+                    then . else error("the validated blobs are not exactly one area and its two files") end)
+            | reduce .[] as $r ([]; if any(.[]; .dir == $r.dir) then . else . + [$r] end)' <<< "$REPORTS")"
+          count="$(jq length <<< "$reports")"
+          field() { jq -r --argjson i "$1" --arg f "$2" '.[$i][$f]' <<< "$reports"; }
 
           # What the verdict read from `main`, as of a given commit. Each path is asked for by name, so
           # a missing file is a definite "absent" (a first report has no STATUS.md or PROGRESS.md yet)
@@ -383,69 +414,116 @@ jobs:
           }
           read_by_verdict() {
             local status progress readme changed
-            status="$(blob_at "$1" "$dir/STATUS.md")" || return 1
-            progress="$(blob_at "$1" "$dir/PROGRESS.md")" || return 1
-            readme="$(blob_at "$1" "$dir/README.md")" || return 1
-            changed="$(gh api "repos/$REPO/commits?sha=$1&path=$dir/PROGRESS.md&per_page=1" \
+            status="$(blob_at "$1" "$2/STATUS.md")" || return 1
+            progress="$(blob_at "$1" "$2/PROGRESS.md")" || return 1
+            readme="$(blob_at "$1" "$2/README.md")" || return 1
+            changed="$(gh api "repos/$REPO/commits?sha=$1&path=$2/PROGRESS.md&per_page=1" \
                          --jq '.[0].commit.committer.date // "never"')" || return 1
             echo "STATUS.md=$status PROGRESS.md=$progress README.md=$readme changed=$changed"
           }
-          validated="$(read_by_verdict "$MAIN_SHA")"
-          printf 'validated against %s\n' "$validated"
-
-          # Message written here rather than taken from the pull request: the title is mutable and
-          # attacker-influenced, and the `progress:` prefix is load-bearing (the daily cadence check
-          # finds the last update by scanning commit subjects for it).
-          message="$(printf 'progress: %s report\n\nValidated head %s against main %s.\nCloses #%s.\n' \
-            "$AREA" "$HEAD_SHA" "$MAIN_SHA" "$PR")"
+          mkdir -p validated
+          i=0
+          while [ "$i" -lt "$count" ]; do
+            read_by_verdict "$(field "$i" main_sha)" "$(field "$i" dir)" > "validated/$i"
+            printf '#%s validated against %s\n' "$(field "$i" pr)" "$(cat "validated/$i")"
+            i=$((i + 1))
+          done
 
           # The merge queue on `main`, as `idle` or a sentence saying what it holds. A repository
           # without a merge queue is idle. Any failure to read it fails, rather than reading as idle.
           queue_state() {
-            local q total oldest since
+            local q total oldest since pushed
             q="$(GH_TOKEN="$QUEUE_TOKEN" gh api graphql \
                    -f query='query($o:String!,$n:String!){ repository(owner:$o,name:$n){ mergeQueue(branch:"main"){ entries(first:1){ totalCount nodes{ enqueuedAt } } } } }' \
                    -f o="${REPO%/*}" -f n="${REPO#*/}" \
                    --jq '.data.repository | if .mergeQueue == null then "0 " else (.mergeQueue.entries | "\(.totalCount) \(.nodes[0].enqueuedAt // "")") end')" || return 1
             total="${q%% *}"; oldest="${q#* }"
-            [[ "$total" =~ ^[0-9]+$ ]] && [[ "$QUEUE_STALE_SECONDS" =~ ^[0-9]+$ ]] || return 1
+            [[ "$total" =~ ^[0-9]+$ ]] && [[ "$QUEUE_STALE_SECONDS" =~ ^[0-9]+$ ]] \
+              && [[ "$LAND_AFTER_PUSH_SECONDS" =~ ^[0-9]+$ ]] || return 1
             if [ "$total" = 0 ] || [ -z "$oldest" ]; then
               echo idle; return 0
             fi
             since="$(date -u -d "$oldest" +%s)" || return 1
             if [ $(( $(date -u +%s) - since )) -ge "$QUEUE_STALE_SECONDS" ]; then
-              echo idle
-            else
-              echo "the merge queue holds $total pull request(s), the oldest enqueued $oldest"
+              echo idle; return 0
             fi
+            # Only a direct push counts. A merge by the queue itself leaves the groups behind it
+            # running, so after one of those a landing costs whatever they have built.
+            if [ "$LAND_AFTER_PUSH_SECONDS" != 0 ]; then
+              pushed="$(GH_TOKEN="$QUEUE_TOKEN" gh api \
+                          "repos/$REPO/activity?ref=refs/heads/main&activity_type=push&per_page=1" \
+                          --jq '.[0].timestamp // ""')" || return 1
+              if [ -n "$pushed" ]; then
+                since="$(date -u -d "$pushed" +%s)" || return 1
+                if [ $(( $(date -u +%s) - since )) -lt "$LAND_AFTER_PUSH_SECONDS" ]; then
+                  echo idle; return 0
+                fi
+              fi
+            fi
+            echo "the merge queue holds $total pull request(s), the oldest enqueued $oldest"
           }
 
-          base="$MAIN_SHA"
+          base="$(gh api "repos/$REPO/commits/main" --jq .sha)"
           landed=false
+          keep='[]'
           for _ in 1 2 3 4 5; do
+            keep='[]'
+            i=0
+            while [ "$i" -lt "$count" ]; do
+              pr="$(field "$i" pr)"; dir="$(field "$i" dir)"
+              if [ "$(field "$i" main_sha)" = "$base" ]; then
+                now="$(cat "validated/$i")"
+              elif ! now="$(read_by_verdict "$base" "$dir")"; then
+                echo "::warning title=not landed::#$pr: could not re-read $dir on main ${base:0:7}"
+                now=""
+              fi
+              if [ "$now" = "$(cat "validated/$i")" ]; then
+                keep="$(jq -c --argjson i "$i" --argjson all "$reports" '. + [$all[$i]]' <<< "$keep")"
+              elif [ -n "$now" ]; then
+                echo "::warning title=area changed::#$pr: $dir on main is now $now; this report was not landed"
+              fi
+              i=$((i + 1))
+            done
+            if [ "$keep" = '[]' ]; then
+              echo "no report offered can land on main ${base:0:7}"
+              break
+            fi
+
+            # Message written here rather than taken from the pull requests: a title is mutable and
+            # attacker-influenced, and the `progress:` prefix is load-bearing (the daily cadence check
+            # finds the last update by scanning commit subjects for it).
+            message="$(jq -r '
+              if length == 1
+              then .[0] | "progress: \(.area) report\n\nValidated head \(.head_sha) against main \(.main_sha).\nCloses #\(.pr)."
+              else "progress: \(length) reports\n\n"
+                   + (map("\(.area): validated head \(.head_sha) against main \(.main_sha). Closes #\(.pr).") | join("\n"))
+              end' <<< "$keep")"
+            entries="$(jq -c '[.[] | .blobs | to_entries[]
+                               | {path: .key, mode: "100644", type: "blob", sha: .value}]' <<< "$keep")"
             base_tree="$(gh api "repos/$REPO/git/commits/$base" --jq .tree.sha)"
             tree="$(jq -n --arg base "$base_tree" --argjson entries "$entries" \
                       '{base_tree: $base, tree: $entries}' \
                     | gh api -X POST "repos/$REPO/git/trees" --input - --jq .sha)"
             commit="$(gh api -X POST "repos/$REPO/git/commits" \
               -f message="$message" -f tree="$tree" -f parents[]="$base" --jq .sha)"
-            printf 'built %s (tree %s, parent %s)\n' "${commit:0:7}" "${tree:0:7}" "${base:0:7}"
+            printf 'built %s (tree %s, parent %s) with %s report(s)\n' \
+              "${commit:0:7}" "${tree:0:7}" "${base:0:7}" "$(jq length <<< "$keep")"
 
             # Moving `main` resets every merge group in the repository's merge queue, each of which
             # then rebuilds from the start; reports landing every few minutes can keep a queued pull
             # request from ever finishing. A caller can look at the queue before it calls this
             # workflow, but two waits for a runner and the validation lie between that look and this
             # line. So the look that counts is here, directly before the swap and again before every
-            # retry. A report held here is not landed and its pull request stays open; the caller
-            # offers it again later. An unreadable queue stops the job: the caller asked for a
+            # retry. Reports held here are not landed and their pull requests stay open; the caller
+            # offers them again later. An unreadable queue stops the job: the caller asked for a
             # guarantee that cannot be given, and nothing has been written to `main`.
             if [ "$HOLD_WHILE_QUEUE_BUSY" = "true" ]; then
               if ! queue="$(queue_state)"; then
-                echo "::error title=not landed::the merge queue could not be read, so the report was not landed"
+                echo "::error title=not landed::the merge queue could not be read, so nothing was landed"
                 exit 1
               fi
               if [ "$queue" != idle ]; then
-                echo "::notice title=held for the merge queue::$queue; this report was not landed and stays open"
+                echo "::notice title=held for the merge queue::$queue; nothing was landed and the reports stay open"
                 break
               fi
             fi
@@ -454,9 +532,9 @@ jobs:
             # then this commit is not a fast-forward of it.
             #
             # A failed PATCH is ambiguous on its own: the update may have been applied server-side
-            # and the response lost. Believing "it failed" in that case would leave the report on
-            # main with its pull request still open, which the planner then treats as permanently in
-            # flight. So on any error the ref is re-read and the cases are distinguished explicitly.
+            # and the response lost. Believing "it failed" in that case would leave the reports on
+            # main with their pull requests still open, which the planner then treats as permanently
+            # in flight. So on any error the ref is re-read and the cases are distinguished explicitly.
             if gh api -X PATCH "repos/$REPO/git/refs/heads/main" \
                  -f sha="$commit" -F force=false > /dev/null 2> update.err; then
               landed=true
@@ -476,24 +554,19 @@ jobs:
               landed=true
               break
             fi
-            if ! now="$(read_by_verdict "$after")"; then
-              echo "::warning title=not landed::could not re-read $dir on main ${after:0:7}"
-              break
-            fi
-            if [ "$now" != "$validated" ]; then
-              echo "::warning title=area changed::$dir on main is now $now; this report was not landed"
-              break
-            fi
-            printf 'main moved %s -> %s without touching %s; rebuilding on it\n' \
-              "${base:0:7}" "${after:0:7}" "$dir"
+            printf 'main moved %s -> %s; judging each report against it\n' "${base:0:7}" "${after:0:7}"
             base="$after"
           done
           echo "landed=$landed" >> "$GITHUB_OUTPUT"
           if [ "$landed" != "true" ]; then
             exit 0
           fi
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
-          printf 'main advanced %s -> %s\n' "${base:0:7}" "${commit:0:7}"
+          {
+            echo "commit=$commit"
+            echo "reports=$keep"
+          } >> "$GITHUB_OUTPUT"
+          printf 'main advanced %s -> %s with %s report(s)\n' \
+            "${base:0:7}" "${commit:0:7}" "$(jq length <<< "$keep")"
 
       # The content is on main, but the pull request is not "merged" in GitHub's sense, so close it
       # explicitly. Leaving it open would make the next planning run treat the area as permanently in
@@ -502,44 +575,49 @@ jobs:
       # Closing comes FIRST and is retried; the comment and the branch deletion are cosmetic and must
       # never be the reason the pull request stays open. The step also fails loudly if the close did
       # not take, because a stranded open pull request needs a human.
-      - name: Close the pull request now its content has landed
+      - name: Close the pull requests now their content has landed
         if: steps.land.outputs.landed == 'true'
         env:
           GH_TOKEN: ${{ steps.token.outputs.token }}
-          PR: ${{ inputs.pr }}
           REPO: ${{ github.repository }}
+          LANDED: ${{ steps.land.outputs.reports }}
           COMMIT: ${{ steps.land.outputs.commit }}
         run: |
           set -uo pipefail
-          for attempt in 1 2 3; do
-            state="$(gh pr view "$PR" --repo "$REPO" --json state --jq .state || echo UNKNOWN)"
-            if [ "$state" = "CLOSED" ] || [ "$state" = "MERGED" ]; then
-              printf 'pull request #%s is %s\n' "$PR" "$state"
-              break
+          stranded=0
+          while read -r pr; do
+            for attempt in 1 2 3; do
+              state="$(gh pr view "$pr" --repo "$REPO" --json state --jq .state || echo UNKNOWN)"
+              if [ "$state" = "CLOSED" ] || [ "$state" = "MERGED" ]; then
+                printf 'pull request #%s is %s\n' "$pr" "$state"
+                break
+              fi
+              gh pr close "$pr" --repo "$REPO" || true
+              sleep "$attempt"
+            done
+            state="$(gh pr view "$pr" --repo "$REPO" --json state --jq .state || echo UNKNOWN)"
+            if [ "$state" != "CLOSED" ] && [ "$state" != "MERGED" ]; then
+              echo "::error title=pull request stranded::#$pr is $state but its content landed as $COMMIT"
+              stranded=1
+              continue
             fi
-            gh pr close "$PR" --repo "$REPO" || true
-            sleep "$attempt"
-          done
-          state="$(gh pr view "$PR" --repo "$REPO" --json state --jq .state || echo UNKNOWN)"
-          if [ "$state" != "CLOSED" ] && [ "$state" != "MERGED" ]; then
-            echo "::error title=pull request stranded::#$PR is $state but its content landed as $COMMIT"
-            exit 1
-          fi
-          # Best effort from here: neither of these affects correctness.
-          gh pr comment "$PR" --repo "$REPO" \
-            --body "Landed on \`main\` as $COMMIT by compare-and-swap of the validated files." || true
-          # Delete the source branch ONLY when it is in this repository. Branch names are a pure
-          # function of the window, so a fork's branch has the same name as the canonical one would:
-          # deleting `repos/$REPO/git/refs/heads/<name>` after landing a FORK pull request would
-          # delete an unrelated canonical branch that happens to share the name.
-          head_repo="$(gh pr view "$PR" --repo "$REPO" --json headRepository,headRepositoryOwner \
-                       --jq '(.headRepositoryOwner.login // "") + "/" + (.headRepository.name // "")')"
-          head_ref="$(gh pr view "$PR" --repo "$REPO" --json headRefName --jq .headRefName)"
-          if [ "$head_repo" = "$REPO" ] && [ -n "$head_ref" ]; then
-            gh api -X DELETE "repos/$REPO/git/refs/heads/$head_ref" > /dev/null 2>&1 || true
-          else
-            echo "head is in $head_repo, not $REPO; leaving its branch alone"
-          fi
+            # Best effort from here: neither of these affects correctness.
+            gh pr comment "$pr" --repo "$REPO" \
+              --body "Landed on \`main\` as $COMMIT by compare-and-swap of the validated files." || true
+            # Delete the source branch ONLY when it is in this repository. Branch names are a pure
+            # function of the window, so a fork's branch has the same name as the canonical one would:
+            # deleting `repos/$REPO/git/refs/heads/<name>` after landing a FORK pull request would
+            # delete an unrelated canonical branch that happens to share the name.
+            head_repo="$(gh pr view "$pr" --repo "$REPO" --json headRepository,headRepositoryOwner \
+                         --jq '(.headRepositoryOwner.login // "") + "/" + (.headRepository.name // "")')"
+            head_ref="$(gh pr view "$pr" --repo "$REPO" --json headRefName --jq .headRefName)"
+            if [ "$head_repo" = "$REPO" ] && [ -n "$head_ref" ]; then
+              gh api -X DELETE "repos/$REPO/git/refs/heads/$head_ref" > /dev/null 2>&1 || true
+            else
+              echo "#$pr: head is in $head_repo, not $REPO; leaving its branch alone"
+            fi
+          done < <(jq -r '.[].pr' <<< "$LANDED")
+          exit "$stranded"
 
       # Landing moved the area's cursor, and a report can only land if its window starts at its
       # directory's cursor on `main`. So another open report for this area that starts anywhere else
@@ -562,62 +640,66 @@ jobs:
         if: steps.land.outputs.landed == 'true'
         env:
           GH_TOKEN: ${{ steps.token.outputs.token }}
-          PR: ${{ inputs.pr }}
           REPO: ${{ github.repository }}
-          AREA: ${{ needs.validate.outputs.area }}
+          LANDED: ${{ steps.land.outputs.reports }}
           COMMIT: ${{ steps.land.outputs.commit }}
           ROADMAP_DIR: ${{ needs.validate.outputs.roadmap_dir }}
           COMPLETED_DIR: ${{ needs.validate.outputs.completed_dir }}
         run: |
           set +e -uo pipefail
-          if ! [[ "$AREA" =~ ^[A-Za-z0-9]+$ ]]; then
-            echo "::warning title=no sweep::area unknown; not closing other reports"
-            exit 0
-          fi
-          if ! gh api --paginate --slurp "repos/$REPO/pulls?state=open&per_page=100" > open.json \
-             || ! jq -r --arg repo "$REPO" --arg area "$AREA" --argjson pr "$PR" '
-                    .[][]
-                    | select(.number != $pr)
-                    | select(.base.ref == "main" and .base.repo.full_name == $repo)
-                    | (.head.ref
-                       | capture("^progress/(?<from>[0-9a-f]{7})-[0-9a-f]{7}/(?<area>[A-Za-z0-9]+)$"))
-                        as $b
-                    | select($b.area == $area)
-                    | "\(.number) \($b.from)"' open.json > candidates.txt; then
+          if ! gh api --paginate --slurp "repos/$REPO/pulls?state=open&per_page=100" > open.json; then
             echo "::warning title=no sweep::could not list open pull requests"
             exit 0
           fi
-          while read -r number from; do
-            # The one directory this report changes, or nothing.
-            dir="$(gh api --paginate --slurp "repos/$REPO/pulls/$number/files" \
-                   | jq -r --arg area "$AREA" --arg active "$ROADMAP_DIR" --arg completed "$COMPLETED_DIR" '
-                       [.[][].filename
-                        | (capture("^(?<parent>.+)/(?<area>[A-Za-z0-9]+)/(STATUS|PROGRESS)\\.md$")
-                           // {parent: "", area: ""})
-                        | if (.parent == $active or .parent == $completed) and .area == $area
-                          then .parent + "/" + .area else "" end] | unique
-                       | if length == 1 and (.[0] | endswith("/" + $area)) then .[0] else "" end')"
-            if [ -z "$dir" ]; then
-              echo "#$number: not confined to one $AREA directory; leaving it"
+          while read -r pr area; do
+            if ! [[ "$area" =~ ^[A-Za-z0-9]+$ ]]; then
+              echo "::warning title=no sweep::area of #$pr unknown; not closing other reports for it"
               continue
             fi
-            cursor="$(gh api "repos/$REPO/contents/$dir/STATUS.md?ref=main" \
-                        -H "Accept: application/vnd.github.raw" \
-                      | sed -n '1s/^<!--tauceti-status:v1 \(.*\)-->$/\1/p' \
-                      | jq -r '.to_sha // ""')"
-            if ! [[ "$cursor" =~ ^[0-9a-f]{40}$ ]]; then
-              echo "#$number: no readable cursor for $dir on main; leaving it"
+            if ! jq -r --arg repo "$REPO" --arg area "$area" --argjson landed "$LANDED" '
+                   .[][]
+                   | select(.number as $n | $landed | all(.[]; .pr != $n))
+                   | select(.base.ref == "main" and .base.repo.full_name == $repo)
+                   | (.head.ref
+                      | capture("^progress/(?<from>[0-9a-f]{7})-[0-9a-f]{7}/(?<area>[A-Za-z0-9]+)$"))
+                       as $b
+                   | select($b.area == $area)
+                   | "\(.number) \($b.from)"' open.json > candidates.txt; then
+              echo "::warning title=no sweep::could not read the open pull requests for $area"
               continue
             fi
-            if [ "$from" = "${cursor:0:7}" ]; then
-              echo "#$number starts at the current $dir cursor; leaving it"
-              continue
-            fi
-            printf 'closing #%s: its window starts at %s, the %s cursor is %s\n' \
-              "$number" "$from" "$dir" "${cursor:0:7}"
-            fmt='This report can no longer land. Its window starts at `%s`, but the `%s` cursor on'
-            fmt="$fmt"' `main` is now `%s` (#%s landed as %s), so the gate can never append it.'
-            body="$(printf "$fmt" "$from" "$dir" "${cursor:0:7}" "$PR" "$COMMIT")"
-            gh pr close "$number" --repo "$REPO" --comment "$body" \
-              || echo "::warning title=not closed::could not close #$number"
-          done < candidates.txt
+            while read -r number from; do
+              # The one directory this report changes, or nothing.
+              dir="$(gh api --paginate --slurp "repos/$REPO/pulls/$number/files" \
+                     | jq -r --arg area "$area" --arg active "$ROADMAP_DIR" --arg completed "$COMPLETED_DIR" '
+                         [.[][].filename
+                          | (capture("^(?<parent>.+)/(?<area>[A-Za-z0-9]+)/(STATUS|PROGRESS)\\.md$")
+                             // {parent: "", area: ""})
+                          | if (.parent == $active or .parent == $completed) and .area == $area
+                            then .parent + "/" + .area else "" end] | unique
+                         | if length == 1 and (.[0] | endswith("/" + $area)) then .[0] else "" end')"
+              if [ -z "$dir" ]; then
+                echo "#$number: not confined to one $area directory; leaving it"
+                continue
+              fi
+              cursor="$(gh api "repos/$REPO/contents/$dir/STATUS.md?ref=main" \
+                          -H "Accept: application/vnd.github.raw" \
+                        | sed -n '1s/^<!--tauceti-status:v1 \(.*\)-->$/\1/p' \
+                        | jq -r '.to_sha // ""')"
+              if ! [[ "$cursor" =~ ^[0-9a-f]{40}$ ]]; then
+                echo "#$number: no readable cursor for $dir on main; leaving it"
+                continue
+              fi
+              if [ "$from" = "${cursor:0:7}" ]; then
+                echo "#$number starts at the current $dir cursor; leaving it"
+                continue
+              fi
+              printf 'closing #%s: its window starts at %s, the %s cursor is %s\n' \
+                "$number" "$from" "$dir" "${cursor:0:7}"
+              fmt='This report can no longer land. Its window starts at `%s`, but the `%s` cursor on'
+              fmt="$fmt"' `main` is now `%s` (#%s landed as %s), so the gate can never append it.'
+              body="$(printf "$fmt" "$from" "$dir" "${cursor:0:7}" "$pr" "$COMMIT")"
+              gh pr close "$number" --repo "$REPO" --comment "$body" \
+                || echo "::warning title=not closed::could not close #$number"
+            done < candidates.txt
+          done < <(jq -r '.[] | "\(.pr) \(.area)"' <<< "$LANDED")
