@@ -100,7 +100,10 @@ if args[0] == "pr":
     s["calls"].append(args[:3])
     if args[1] == "view":
         out({"state": s["prs"].get(args[2], "OPEN"), "headRepositoryOwner": {"login": "fork"},
-             "headRepository": {"name": "TauCetiRoadmap"}, "headRefName": "progress/x"})
+             "headRepository": {"name": "TauCetiRoadmap"}, "headRefName": "progress/x",
+             "headRefOid": "e" * 40})
+    if args[1] == "comment":
+        s.setdefault("comments", {})[args[2]] = open(flag("--body-file")).read()
     if args[1] == "close":
         s["prs"][args[2]] = "CLOSED"
     save()
@@ -432,13 +435,21 @@ def test_each_report_is_judged_and_a_crash_on_one_does_not_drop_the_others():
     repo = Repo()
     verdicts = repo.tmp / "verdicts.json"
     verdicts.write_text(json.dumps({"11": "allow", "12": "refuse", "13": "crash", "14": "uncollectable", "15": "allow"}))
-    env = {"FAKE_VERDICTS": str(verdicts), "PROGRESS_VALIDATOR_PYTHON": str(repo.tmp / "bin/validator"), "PR": "0"}
+    env = {"FAKE_VERDICTS": str(verdicts), "PROGRESS_VALIDATOR_PYTHON": str(repo.tmp / "bin/validator"), "PR": "0",
+           "RUN_URL": "https://github.com/TauCetiProject/TauCetiRoadmap/actions/runs/7"}
     proc, out = repo.run("Collect and judge each report, pinned to immutable SHAs", PRS="[11, 12, 13, 14, 15, 11]", **env)
     reports = json.loads(out["reports"])
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert [r["pr"] for r in reports] == [11, 15] and reports[0]["area"] == "Area11", reports
     assert sorted(reports[0]["blobs"]) == ["TauCetiRoadmap/Area11/PROGRESS.md", "TauCetiRoadmap/Area11/STATUS.md"]
-    assert [c for c in repo.state["calls"] if c[0] == "pr"] == [["pr", "comment", "12"]], repo.state["calls"]
+    # A refusal and a crash each leave a note ending with the head they concern: the bundle's, or
+    # for a report that could not be collected the pull request's own.
+    notes = repo.state["comments"]
+    assert sorted(notes) == ["12", "13", "14"], repo.state["calls"]
+    assert notes["12"].endswith("\n<!-- progress-gate-refused-head: " + "a" * 40 + " -->\n")
+    assert notes["13"].startswith("The automated progress gate could not judge this pull request")
+    assert notes["13"].endswith("/runs/7) has the error.\n\n<!-- progress-gate-failed-head: " + "a" * 40 + " -->\n")
+    assert notes["14"].endswith("\n<!-- progress-gate-failed-head: " + "e" * 40 + " -->\n")
     assert out["roadmap_dir"] == "TauCetiRoadmap"
     # A single `pr` is a list of one, and a run with no crash succeeds.
     proc, out = repo.run("Collect and judge each report, pinned to immutable SHAs", PRS="", **dict(env, PR="12"))

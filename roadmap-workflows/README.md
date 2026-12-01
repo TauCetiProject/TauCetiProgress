@@ -76,7 +76,8 @@ pull request body so a mismatch is diagnosable after the fact.
 
 `merge.yml` takes one report as `pr`, or up to fifty as `prs`, a JSON list in the order to prefer
 them. Each is collected and judged on its own, and a refusal or a crash on one does not hold back the
-rest. Those allowed land as one commit, so `main` moves once whatever their number; of two for the
+rest. Either leaves a comment whose last line names the head it concerns (`progress-gate-refused-head`,
+`progress-gate-failed-head`), for a caller that offers open reports again on a schedule. Those allowed land as one commit, so `main` moves once whatever their number; of two for the
 same roadmap directory only the first lands, and the sweep closes the other. A commit of one report
 has the message it always had.
 

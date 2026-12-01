@@ -245,6 +245,9 @@ jobs:
       # since; the comment alone does not say, and runs overlap, so "the refusal written during my
       # run" is not a safe guess. It is the last line because nothing quoted can stand there: the
       # quoted text ends inside the code block, before the closing sentence.
+      #
+      # A crash leaves a note of its own with the same kind of last line, `failed-head`. Without one
+      # such a caller cannot tell a report that crashes on every attempt from one never tried.
       - name: Collect and judge each report, pinned to immutable SHAs
         id: gate
         env:
@@ -252,6 +255,7 @@ jobs:
           PR: ${{ inputs.pr }}
           PRS: ${{ inputs.prs }}
           REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -uo pipefail
           if ! numbers="$(jq -ec '
@@ -264,14 +268,25 @@ jobs:
           fi
           : > allowed.jsonl
           crashed=0
+          crash() {
+            echo "::error title=progress gate crashed::#$1 $2"
+            crashed=1
+            local head=""
+            if [ -s bundle.json ]; then head="$(jq -r '.head_sha // ""' bundle.json)" || head=""; fi
+            [ -n "$head" ] || head="$(gh pr view "$1" --repo "$REPO" --json headRefOid --jq .headRefOid)" || head=""
+            [[ "$head" =~ ^[0-9a-f]{40}$ ]] || return 0
+            printf 'The automated progress gate could not judge this pull request: it failed before reaching a verdict. [The run](%s) has the error.\n\n<!-- progress-gate-failed-head: %s -->\n' \
+              "$RUN_URL" "$head" > failure.md
+            gh pr comment "$1" --repo "$REPO" --body-file failure.md \
+              || echo "::warning title=failure not posted::could not comment on #$1"
+          }
           for pr in $(jq -r '.[]' <<< "$numbers"); do
             echo "::group::#$pr"
-            rm -f bundle.json result.json gate.out refusal.md
+            rm -f bundle.json result.json gate.out refusal.md failure.md
             if ! "$PROGRESS_VALIDATOR_PYTHON" validator/.github/scripts/collect.py \
                    --repo "$REPO" --pr "$pr" --out bundle.json; then
               echo "::endgroup::"
-              echo "::error title=progress gate crashed::#$pr could not be collected -- see the log above"
-              crashed=1
+              crash "$pr" "could not be collected -- see the log above"
               continue
             fi
             "$PROGRESS_VALIDATOR_PYTHON" -c 'import sys; sys.path.insert(0, "validator"); from progress.gate import main; sys.exit(main())' \
@@ -284,14 +299,12 @@ jobs:
                      {pr: $pr, head_sha: (.head_sha // ""), main_sha: (.main_sha // ""),
                       area: (.area // "" | if type == "string" and test("^[A-Za-z0-9]+$") then . else "" end),
                       parent: $result[0].parent, blobs: $result[0].blobs}' bundle.json >> allowed.jsonl; then
-                echo "::error title=progress gate crashed::#$pr was allowed but its result could not be read"
-                crashed=1
+                crash "$pr" "was allowed but its result could not be read"
               fi
               continue
             fi
             if [ "$rc" -ne 3 ] || ! head -n1 gate.out | grep -q '^REFUSED: '; then
-              echo "::error title=progress gate crashed::#$pr: exit $rc -- see the log above"
-              crashed=1
+              crash "$pr" "exit $rc -- see the log above"
               continue
             fi
             head_sha="$(jq -r '.head_sha // ""' bundle.json)"
