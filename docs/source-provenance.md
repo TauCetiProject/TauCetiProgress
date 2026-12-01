@@ -218,8 +218,7 @@ merged commit message and asks no forge.
 
 The command-line entry points still use the legacy bootstrap and reject native
 project configurations. Apply also refuses qualified saved plans before any
-legacy GitHub operation, including direct library calls, superseded-report cleanup,
-or a lost `--conf`; an explicit null source binding also refuses factual collection;
+legacy GitHub operation, including direct library calls or a lost `--conf`; an explicit null source binding also refuses factual collection;
 prepared prose remains available for the qualified publisher. Native publication/fork handling, trusted runtime binding, announcements and
 workflow integration must be completed before enabling that bootstrap. Retained
 local and remote publication commits must be checked against the policy that
