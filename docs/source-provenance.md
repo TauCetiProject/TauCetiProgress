@@ -114,6 +114,18 @@ and generated PR metadata. The merge gate compares that claim with the digest
 from its independently prepared policy; PR data never chooses the policy.
 Historical reports without a digest remain valid under the empty policy.
 
+New report commits carry a `TauCeti-Progress-Input` trailer: a digest of the
+source binding, history policy, documentation pin, window, paths, PR set and
+roadmap layer inputs. Artifact filenames do not affect it. Before writing
+uncommitted files, apply records the same digest in the report branch's Git
+configuration, so a retry cannot reinterpret those bytes under another policy.
+A retained local commit, and the actual commit on an existing remote report
+branch (fetched, never reset), must match the digest and the generated-file
+window before a PR describes them; a mismatch returns 78 and keeps the prepared
+prose. Reports committed without a trailer remain reusable only under the empty
+policy. Apply also refuses a plan whose policy is not the one `cmd_apply`
+restored from its saved snapshot.
+
 The reusable merge workflow accepts `history_migration_repository`,
 `history_migration_ref` (a full immutable commit), and `history_migration_path`.
 Set these in the protected caller workflow, never from pull-request data. The
@@ -220,9 +232,6 @@ The command-line entry points still use the legacy bootstrap and reject native
 project configurations. Apply also refuses qualified saved plans before any
 legacy GitHub operation, including direct library calls or a lost `--conf`; an explicit null source binding also refuses factual collection;
 prepared prose remains available for the qualified publisher. Native publication/fork handling, trusted runtime binding, announcements and
-workflow integration must be completed before enabling that bootstrap. Retained
-local and remote publication commits must be checked against the policy that
-produced them before a nonempty policy is enabled; a new PR body must not relabel
-old prose under another digest. Worker integration must also compare the source
+workflow integration must be completed before enabling that bootstrap. Worker integration must also compare the source
 binding in a facts result with the plan before its Progress pin is upgraded. The explicit reader interfaces prepare that
 integration without routing current operations to a GitHub mirror.
