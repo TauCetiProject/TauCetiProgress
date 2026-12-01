@@ -72,6 +72,29 @@ If the worker runs a newer version than the gate, it can emit headers the gate d
 every report wedges. Bump them together, and note that `apply` records the version it ran in each
 pull request body so a mismatch is diagnosable after the fact.
 
+## Landing several reports at once
+
+`merge.yml` takes one report as `pr`, or up to fifty as `prs`, a JSON list in the order to prefer
+them. Each is collected and judged on its own, and a refusal or a crash on one does not hold back the
+rest. Either leaves a comment whose last line names the head it concerns (`progress-gate-refused-head`,
+`progress-gate-failed-head`), for a caller that offers open reports again on a schedule. Those allowed land as one commit, so `main` moves once whatever their number; of two for the
+same roadmap directory only the first lands, and the sweep closes the other. A commit of one report
+has the message it always had.
+
+This matters to a repository with a merge queue, where every move of `main` outside the queue restarts
+every merge group. `hold_while_queue_busy` keeps reports from doing that while the queue holds
+entries.
+
+A caller that puts commits of its own on `main` (a generated index, say) hands the gate that commit as
+`onto` instead of pushing it: a commit it has made on the tip of `main`, as an object only. The
+gate builds the reports' commit on top and moves `main` once, to both. `onto` lands alone when no
+report does, with `prs: '[]'` if there are none to offer, and whatever became of the validation. It
+is left out once `main` has moved, since it was generated from the `main` it names as its parent;
+the caller's next run makes a fresh one. A report whose directory `onto` changes waits. The gate
+does not look at what `onto` contains, so it must be the caller's own commit, never one a pull
+request names. `hold_while_queue_busy` holds `onto` as it holds reports; a caller whose own push
+would have gone ahead regardless leaves it off for that run.
+
 ## A standing invariant: `main` must never rewind
 
 The landing step is a compare-and-swap: the commit is built on the validated `main` SHA and the ref

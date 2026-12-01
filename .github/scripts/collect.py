@@ -319,6 +319,7 @@ def main(argv=None):
     ap.add_argument("--pr", required=True, type=int)
     ap.add_argument("--base-branch", default="main")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--head-out", help="file that receives the head being collected, as soon as it is read")
     args = ap.parse_args(argv)
 
     # ----- the two anchors, read once ----------------------------------------------------------
@@ -326,6 +327,10 @@ def main(argv=None):
     head_sha = ((pr.get("head") or {}).get("sha")) or ""
     if not head_sha:
         raise CollectError("pull request has no head sha")
+    # Written before anything can fail on this head: a caller that reports a failed collection has
+    # to name the head that was collected, and the pull request may have a newer one by then.
+    if args.head_out:
+        pathlib.Path(args.head_out).write_text(head_sha + "\n", encoding="utf-8")
     main_sha = gh_api(f"repos/{args.repo}/commits/{args.base_branch}").get("sha") or ""
     if not main_sha:
         raise CollectError(f"could not resolve {args.base_branch}")
