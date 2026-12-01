@@ -247,7 +247,10 @@ jobs:
       # quoted text ends inside the code block, before the closing sentence.
       #
       # A crash leaves a note of its own with the same kind of last line, `failed-head`. Without one
-      # such a caller cannot tell a report that crashes on every attempt from one never tried.
+      # such a caller cannot tell a report that crashes on every attempt from one never tried. The
+      # head is the one the collector read, never one asked for afterwards: the pull request may have
+      # a newer head by then, which this run did not look at. A crash before any head was read
+      # leaves no note.
       - name: Collect and judge each report, pinned to immutable SHAs
         id: gate
         env:
@@ -273,7 +276,7 @@ jobs:
             crashed=1
             local head=""
             if [ -s bundle.json ]; then head="$(jq -r '.head_sha // ""' bundle.json)" || head=""; fi
-            [ -n "$head" ] || head="$(gh pr view "$1" --repo "$REPO" --json headRefOid --jq .headRefOid)" || head=""
+            [ -n "$head" ] || head="$(cat head.txt 2>/dev/null)" || head=""
             [[ "$head" =~ ^[0-9a-f]{40}$ ]] || return 0
             printf 'The automated progress gate could not judge this pull request: it failed before reaching a verdict. [The run](%s) has the error.\n\n<!-- progress-gate-failed-head: %s -->\n' \
               "$RUN_URL" "$head" > failure.md
@@ -282,9 +285,9 @@ jobs:
           }
           for pr in $(jq -r '.[]' <<< "$numbers"); do
             echo "::group::#$pr"
-            rm -f bundle.json result.json gate.out refusal.md failure.md
+            rm -f bundle.json head.txt result.json gate.out refusal.md failure.md
             if ! "$PROGRESS_VALIDATOR_PYTHON" validator/.github/scripts/collect.py \
-                   --repo "$REPO" --pr "$pr" --out bundle.json; then
+                   --repo "$REPO" --pr "$pr" --out bundle.json --head-out head.txt; then
               echo "::endgroup::"
               crash "$pr" "could not be collected -- see the log above"
               continue

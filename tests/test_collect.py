@@ -89,6 +89,32 @@ def test_file_at_other_failures_fail_closed():
     raise AssertionError("a non-404 failure must raise")
 
 
+def test_the_head_is_written_out_before_collection_can_fail():
+    """The pull request moves to another head while the first is collected, and collection fails."""
+    import tempfile
+
+    out = pathlib.Path(tempfile.mkdtemp()) / "head.txt"
+    orig = collect.gh_api
+
+    def fake(path):
+        if "/pulls/" in path:
+            return {"head": {"sha": "a" * 40, "ref": "progress/x"}}
+        if "/commits/" in path:
+            return {"sha": "b" * 40}
+        assert "/compare/" in path and ("a" * 40) in path, path
+        return {"files": [{}] * collect.MAX_COMPARE_FILES}
+
+    collect.gh_api = fake
+    try:
+        collect.main(["--repo", "o/r", "--pr", "1", "--out", str(out.with_name("bundle.json")), "--head-out", str(out)])
+        raise AssertionError("collection should have failed")
+    except collect.CollectError:
+        pass
+    finally:
+        collect.gh_api = orig
+    assert out.read_text() == "a" * 40 + "\n" and not out.with_name("bundle.json").exists()
+
+
 def test_single_page():
     assert with_output(json.dumps([{"filename": "a.md"}])) == [{"filename": "a.md"}]
 
