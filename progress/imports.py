@@ -15,7 +15,8 @@ import subprocess
 
 from . import git_history, window
 
-_TOKEN_RE = re.compile(r"(?:«[^»]*»|[^\s«/]|/(?!-))+|\S")
+# An unquoted name ends where a comment starts: `public import A-- note` imports `A`.
+_TOKEN_RE = re.compile(r"(?:«[^»]*»|[^\s«/-]|/(?!-)|-(?!-))+|\S")
 
 
 def _skip_block_comment(text, i):

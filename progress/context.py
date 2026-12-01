@@ -60,41 +60,51 @@ def _cites(repository, number, content):
     return (repository.repository.key, repository.native_id) == (citation.repository.key, citation.native_id)
 
 
-def _exports_section(exports):
+def _exports_section(exports, counts):
     """The facade re-export changes, or nothing for facts collected before they were recorded."""
     if exports is None:
         return []
+    inspected = counts.get("facades_inspected", 0)
     lines = [
         "",
         "## Facade re-exports that changed (ground truth, from import headers)",
         "",
-        "A facade here is a touched module that defines no declaration of its own. Each entry compares",
-        "the modules it reaches through chains of `public import` at the window's start and end; a",
-        "plain `import` re-exports nothing. A module listed as now re-exported was not reachable",
-        "through that facade before; one listed as no longer re-exported was, and its declarations",
-        "may still exist. Modules and facades not listed here did not change in this window, which",
-        "says nothing about whether they were exported before it.",
+        "A facade here is a module that a pull request in this window changed directly and that",
+        "defines no declaration of its own. Each entry compares the modules that facade reaches",
+        "through chains of `public import` just before and just after that pull request's own",
+        "commit; a plain `import` re-exports nothing. Declarations named under a module are the ones",
+        "it has at the window end, named only while the facade still reaches it there. A module",
+        "marked [undone by the window end] was changed back later.",
+        "",
+        "Only facades changed directly were inspected. A facade that changed only through a module",
+        "it imports, or that was deleted, is not covered, so say nothing about facades not listed.",
         "",
     ]
     if not exports:
-        return lines + ["- No facade's re-exports changed in this window."]
+        return lines + [f"- {inspected} facade module(s) changed directly in this window; none of these "
+                        "changes altered what the facade re-exports." if inspected else
+                        "- No pull request in this window changed a facade module directly."]
 
     def modules(rows):
         out = []
         for row in rows:
+            undone = " [undone by the window end]" if not row["at_end"] else ""
             names = ", ".join(f"`{d['name']}` <{d['url']}>" if d.get("url") else f"`{d['name']}`"
-                              for d in row["declarations"])
-            more = f", and {row['more_declarations']} more" if row["more_declarations"] else ""
-            out.append(f"  - `{row['module']}`" + (f": {names}{more}" if names else ""))
+                              for d in row.get("declarations", ()))
+            more = f", and {row['more_declarations']} more" if row.get("more_declarations") else ""
+            detail = (": declarations listed above" if row.get("listed_above")
+                      else f": {names}{more}" if names else "")
+            out.append(f"    - `{row['module']}`{undone}{detail}")
         return out
 
     for entry in exports:
-        cites = ", ".join(files.pr_reference(n, PROJECT_NAME) for n in entry["prs"])
-        lines.append(f"- `{entry['module']}` ({entry['file']}{', ' + cites if cites else ''})")
+        late = ", landed before this window" if entry.get("carried") else ""
+        lines.append(f"- `{entry['module']}` ({entry['file']}, "
+                     f"{files.pr_reference(entry['pr'], PROJECT_NAME)}{late})")
         if entry["gained"]:
-            lines += ["  - now re-exports:"] + ["  " + line for line in modules(entry["gained"])]
+            lines += ["  - now re-exports:"] + modules(entry["gained"])
         if entry["lost"]:
-            lines += ["  - no longer re-exports:"] + ["  " + line for line in modules(entry["lost"])]
+            lines += ["  - no longer re-exports:"] + modules(entry["lost"])
     return lines
 
 
@@ -188,6 +198,14 @@ def render(plan, fact_data, pr_details, max_declarations=MAX_DECLARATIONS, max_b
             f"added more than {facts_mod.MAX_DECLS_PER_PR}."
         )
 
+    export_modules = counts.get("truncated_export_modules") or 0
+    export_names = counts.get("truncated_export_declarations") or 0
+    if export_modules or export_names:
+        notes.append(
+            f"The facade re-export list omits {export_modules} module(s) and {export_names} "
+            f"declaration name(s) to bound this context. Do not imply it is complete."
+        )
+
     with_bodies = pr_details[:max_bodies]
     without = pr_details[max_bodies:]
     if without:
@@ -231,7 +249,7 @@ def render(plan, fact_data, pr_details, max_declarations=MAX_DECLARATIONS, max_b
         state = "" if d.get("new") else " [revised, not new]"
         body.append(f"- `{d['name']}` ({d['kind']}, {files.pr_reference(d['pr'], PROJECT_NAME)}, {d['file']}){state}{doc}{url}")
 
-    body += _exports_section(fact_data.get("exports"))
+    body += _exports_section(fact_data.get("exports"), counts)
 
     body += [
         "",

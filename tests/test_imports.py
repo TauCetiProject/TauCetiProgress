@@ -45,6 +45,11 @@ def test_the_first_command_ends_the_header():
     assert parse_header(text) == (True, [("A", True)])
 
 
+def test_a_comment_attached_to_a_name_ends_it():
+    text = "module\npublic import A-- note\npublic import B/- block -/\npublic import C.D-E\n"
+    assert parse_header(text) == (True, [("A", True), ("B", True), ("C.D-E", True)])
+
+
 def test_guillemets_are_part_of_the_name():
     assert parse_header("module\npublic import A.«B C».D\n") == (True, [("A.B C.D", True)])
 

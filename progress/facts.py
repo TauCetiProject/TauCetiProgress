@@ -35,8 +35,11 @@ LEAN_SUFFIX = ".lean"
 # window. Truncation is always recorded, so a report can never read as complete when it is not.
 MAX_DECLS_PER_PR = 40
 MAX_DOC_CHARS = 400
-# Declarations named per module a facade starts or stops re-exporting; the rest are counted.
+# Re-export facts: declarations named per module, and module rows and names across the whole
+# window. Transitive closures can be far larger than the touched files; the rest are counted.
 MAX_EXPORTED_DECLS = 20
+MAX_EXPORT_MODULES = 60
+MAX_EXPORT_DECLS = 120
 
 # Each module costs a git blame, so a window touching an enormous number of modules is capped rather
 # than left to run away. The cap is reported when it bites.
@@ -80,44 +83,87 @@ def lean_files_by_commit(repo_dir, commits):
     return by_commit
 
 
-def _exported(docs, paths):
+def _gained(docs, paths, at_end):
     rows = []
     for path in sorted(paths):
         page = module_page_for_file(path)
-        documented = docs.declarations(page) if page and path in docs.modules else {}
+        documented = docs.declarations(page) if page and path in at_end and path in docs.modules else {}
         names = sorted(documented, key=lambda n: (0 if documented[n]["doc"] else 1, n))
-        rows.append({
-            "module": imports.path_module(path),
-            "file": path,
-            "declarations": [{"name": n, "url": documented[n]["url"]} for n in names[:MAX_EXPORTED_DECLS]],
-            "more_declarations": max(0, len(names) - MAX_EXPORTED_DECLS),
-        })
+        rows.append({"module": imports.path_module(path), "file": path, "at_end": path in at_end,
+                     "declarations": [{"name": n, "url": documented[n]["url"]} for n in names],
+                     "more_declarations": 0})
     return rows
 
 
-def facade_exports(repo_dir, from_sha, to_sha, facades, pr_of_commit, touched_by_commit, docs):
-    """What each import-only module in `facades` started or stopped re-exporting in the window.
+def _lost(paths, at_end):
+    # Module names only: the documentation describes the window end, not what the module held
+    # when the facade still reached it.
+    return [{"module": imports.path_module(path), "file": path, "at_end": path not in at_end}
+            for path in sorted(paths)]
 
-    A facade here is a touched module that defines no documented declaration of its own, so its
-    whole content is its imports. The comparison is of public-import closures at the two window
-    ends, so a public import that was removed or demoted to a plain `import` is reported as lost.
+
+def facade_exports(repo_dir, to_sha, facades, pr_of_commit, touched_by_commit, docs, carried_numbers=()):
+    """What each selected pull request's commit changed about what an import-only module re-exports.
+
+    A facade here is a module a selected commit touched that defines no documented declaration of
+    its own. Each commit is compared with its first parent, so the change is credited to the commit
+    that made it, and a carried commit behind the window is covered like the window's own.
+    Returns `(rows, dropped_modules, dropped_names)` after the window-wide budget.
     """
-    before, after = imports.Headers(repo_dir, from_sha), imports.Headers(repo_dir, to_sha)
+    headers = {}
+
+    def at(rev):
+        if rev not in headers:
+            headers[rev] = imports.Headers(repo_dir, rev)
+        return headers[rev]
+
     rows = []
     for path in facades:
-        old = before.closure(path) if before.exists(path) else set()
-        new = after.closure(path)
-        if old == new:
-            continue
-        prs = sorted({pr_of_commit[c] for c, touched in touched_by_commit.items() if path in touched})
-        rows.append({
-            "module": imports.path_module(path),
-            "file": path,
-            "prs": prs,
-            "gained": _exported(docs, new - old),
-            "lost": _exported(docs, old - new),
-        })
-    return rows
+        at_end = at(to_sha).closure(path)
+        for commit, touched in touched_by_commit.items():
+            if path not in touched:
+                continue
+            before, after = at(f"{commit}^"), at(commit)
+            old = before.closure(path) if before.exists(path) else set()
+            new = after.closure(path) if after.exists(path) else set()
+            if old == new:
+                continue
+            number = pr_of_commit[commit]
+            rows.append({
+                "module": imports.path_module(path),
+                "file": path,
+                "pr": number,
+                "carried": number in carried_numbers,
+                "gained": _gained(docs, new - old, at_end),
+                "lost": _lost(old - new, at_end),
+            })
+    rows.sort(key=lambda r: (r["file"], files_mod.pr_sort_key(r["pr"])))
+    return _within_budget(rows)
+
+
+def _within_budget(rows):
+    """Caps module rows and declaration names across all entries, naming each module's
+    declarations only the first time it appears."""
+    modules_left, names_left = MAX_EXPORT_MODULES, MAX_EXPORT_DECLS
+    dropped_modules = dropped_names = 0
+    named = set()
+    for row in rows:
+        for side in ("gained", "lost"):
+            kept = row[side][:modules_left]
+            dropped_modules += len(row[side]) - len(kept)
+            modules_left -= len(kept)
+            row[side] = kept
+        for module in row["gained"]:
+            decls = module["declarations"]
+            if module["file"] in named:
+                module["declarations"], module["listed_above"] = [], True
+                continue
+            named.add(module["file"])
+            keep = decls[:min(MAX_EXPORTED_DECLS, names_left)]
+            names_left -= len(keep)
+            module["declarations"], module["more_declarations"] = keep, len(decls) - len(keep)
+            dropped_names += len(decls) - len(keep)
+    return rows, dropped_modules, dropped_names
 
 
 def blame_commits(repo_dir, sha, path):
@@ -295,7 +341,8 @@ def collect(repo_dir, from_sha, to_sha, pr_numbers=None, docs=None, documentatio
     ordered = sorted(flat.values(), key=lambda d: (0 if d["doc"] else 1, d["name"]))
 
     try:
-        exports = facade_exports(repo_dir, from_sha, docs_sha, import_only, pr_of_commit, touched_by_commit, docs)
+        exports, dropped_export_modules, dropped_export_names = facade_exports(
+            repo_dir, docs_sha, import_only, pr_of_commit, touched_by_commit, docs, carried_numbers)
     except window.GitError as exc:
         raise ArtifactError(f"cannot read import headers: {exc}") from exc
 
@@ -329,5 +376,8 @@ def collect(repo_dir, from_sha, to_sha, pr_numbers=None, docs=None, documentatio
             "truncated_declarations": dropped,
             "truncated_modules": truncated_modules,
             "exports": len(exports),
+            "facades_inspected": len(import_only),
+            "truncated_export_modules": dropped_export_modules,
+            "truncated_export_declarations": dropped_export_names,
         },
     }

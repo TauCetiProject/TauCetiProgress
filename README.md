@@ -118,12 +118,13 @@ right ones, and a link built from a wrong name is a plausible dead link.
 
 The one thing read from Lean source is the import header, which is a fixed prefix of module names
 and needs no name resolution. It answers what the documentation facts cannot: whether a facade
-re-exports a declaration. For each touched module that defines no declaration of its own, the facts
-record which repository modules it reaches through `public import` chains at the window's end but not
-its start (now re-exported), and the reverse (no longer re-exported). A plain `import` inside a
-`module` file re-exports nothing; outside the module system every import does. An import-only pull
-request therefore reaches a report through its header change rather than being refused as a window
-with no declarations.
+re-exports a declaration. For each module a reported commit touched that defines no declaration of
+its own, the facts compare the repository modules it reaches through `public import` chains just
+before and just after that commit, so a change is credited to the pull request that made it, carried
+ones included. A plain `import` inside a `module` file re-exports nothing; outside the module system
+every import does. An import-only pull request therefore reaches a report through its header change
+rather than being refused as a window with no declarations. A facade that changed only through a
+module it imports is not inspected, and the context says so rather than claiming it did not change.
 
 PR numbers come from the squash-merge commit
 subjects in that range and are attributed by their `roadmap/<Area>` label. Label queries include all

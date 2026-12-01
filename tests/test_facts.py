@@ -312,7 +312,7 @@ def facade_docs(sha, extra=None):
 
 def export_rows(got):
     return {e["module"]: ({g["module"]: [d["name"] for d in g["declarations"]] for g in e["gained"]},
-                          {g["module"] for g in e["lost"]}, e["prs"]) for e in got["exports"]}
+                          {g["module"] for g in e["lost"]}, e["pr"]) for e in got["exports"]}
 
 
 def test_an_import_only_facade_pr_is_reported_from_its_header():
@@ -322,7 +322,7 @@ def test_an_import_only_facade_pr_is_reported_from_its_header():
         start, end = facade_repo(tmp, "", "public import TauCeti.A")
         got = facts.collect(tmp, start, end, docs=facade_docs(end))
         assert got["declarations"] == [], got["declarations"]
-        assert export_rows(got) == {"TauCeti.F": ({"TauCeti.A": ["TauCeti.alpha"]}, set(), [3247])}, got
+        assert export_rows(got) == {"TauCeti.F": ({"TauCeti.A": ["TauCeti.alpha"]}, set(), 3247)}, got
         assert got["exports"][0]["gained"][0]["declarations"][0]["url"].endswith("A.html#TauCeti.alpha")
         assert got["counts"]["exports"] == 1
 
@@ -350,14 +350,14 @@ def test_a_demoted_public_import_is_reported_lost():
     with tempfile.TemporaryDirectory() as tmp:
         start, end = facade_repo(tmp, "public import TauCeti.A", "import TauCeti.A")
         got = facts.collect(tmp, start, end, docs=facade_docs(end))
-        assert export_rows(got) == {"TauCeti.F": ({}, {"TauCeti.A"}, [3247])}, got
+        assert export_rows(got) == {"TauCeti.F": ({}, {"TauCeti.A"}, 3247)}, got
 
 
 def test_a_removed_public_import_is_reported_lost():
     with tempfile.TemporaryDirectory() as tmp:
         start, end = facade_repo(tmp, "public import TauCeti.A", "")
         got = facts.collect(tmp, start, end, docs=facade_docs(end))
-        assert export_rows(got) == {"TauCeti.F": ({}, {"TauCeti.A"}, [3247])}, got
+        assert export_rows(got) == {"TauCeti.F": ({}, {"TauCeti.A"}, 3247)}, got
 
 
 def test_a_module_with_its_own_declarations_is_not_a_facade():
@@ -370,6 +370,84 @@ def test_a_module_with_its_own_declarations_is_not_a_facade():
         got = facts.collect(tmp, start, end, docs=docs)
         assert [d["name"] for d in got["declarations"]] == ["TauCeti.beta"]
         assert got["exports"] == []
+
+
+def test_an_attached_line_comment_changes_no_export():
+    """`public import A-- note` still imports `A`; reading `A--` would fabricate a lost export."""
+    with tempfile.TemporaryDirectory() as tmp:
+        start, end = facade_repo(tmp, "public import TauCeti.A", "public import TauCeti.A-- note")
+        refused(FactsError, lambda: facts.collect(tmp, start, end, docs=facade_docs(end)),
+                "no declaration could be attributed")
+
+
+def test_a_lost_module_carries_no_declaration_claim():
+    """The documentation describes the window end, so a later PR's `beta` must not be listed as
+    something the facade used to export."""
+    with tempfile.TemporaryDirectory() as tmp:
+        start, end = facade_repo(tmp, "public import TauCeti.A", "")
+        later = commit(tmp, "feat: beta (#3)", {"TauCeti/A.lean": HEADER + ALPHA_AND_BETA})
+        docs = facade_docs(later, {"TauCeti/A.lean": {"TauCeti.alpha": ("theorem", 7, 8, ALPHA_DOC),
+                                                       "TauCeti.beta": ("theorem", 10, 11, BETA_DOC)}})
+        got = facts.collect(tmp, start, later, pr_numbers=[3247], docs=docs)
+        (entry,) = got["exports"]
+        assert entry["lost"] == [{"module": "TauCeti.A", "file": "TauCeti/A.lean", "at_end": True}], entry
+
+
+def test_a_carried_import_only_pr_is_reported():
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run(["git", "init", "-q", "-b", "main", tmp], check=True, capture_output=True)
+        commit(tmp, "init", {"README.md": "x"})
+        commit(tmp, "feat: alpha (#1)", {"TauCeti/A.lean": HEADER + ALPHA, "TauCeti/F.lean": HEADER})
+        cited = commit(tmp, "feat: export alpha\n\nSource-PR: TauCetiProject/TauCeti#101\n",
+                       {"TauCeti/F.lean": HEADER + "public import TauCeti.A\n"})
+        end = commit(tmp, "chore: unrelated (#102)", {"README.md": "y"})
+        got = facts.collect(tmp, cited, end, pr_numbers=[101], carried={cited: 101}, docs=facade_docs(end))
+        (entry,) = got["exports"]
+        assert (entry["pr"], entry["carried"]) == (101, True), entry
+        assert [g["module"] for g in entry["gained"]] == ["TauCeti.A"], entry
+
+
+def test_a_comment_only_pr_is_not_credited_with_another_pr_s_export():
+    """F already re-exports G; selected #2 only comments F; unselected #3 makes G re-export A."""
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run(["git", "init", "-q", "-b", "main", tmp], check=True, capture_output=True)
+        start = commit(tmp, "feat: alpha (#1)", {
+            "TauCeti/A.lean": HEADER + ALPHA, "TauCeti/G.lean": HEADER,
+            "TauCeti/F.lean": HEADER + "public import TauCeti.G\n"})
+        commit(tmp, "docs: comment (#2)", {"TauCeti/F.lean": HEADER + "public import TauCeti.G\n-- note\n"})
+        end = commit(tmp, "feat: G exports A (#3)", {"TauCeti/G.lean": HEADER + "public import TauCeti.A\n"})
+        docs = facade_docs(end, {"TauCeti/G.lean": {}})
+        refused(FactsError, lambda: facts.collect(tmp, start, end, pr_numbers=[2], docs=docs),
+                "no declaration could be attributed")
+        got = facts.collect(tmp, start, end, docs=docs)
+        assert export_rows(got) == {"TauCeti.G": ({"TauCeti.A": ["TauCeti.alpha"]}, set(), 3)}, got
+
+
+def test_facades_touched_from_both_forges_sort_without_comparing_kinds():
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run(["git", "init", "-q", "-b", "main", tmp], check=True, capture_output=True)
+        commit(tmp, "feat: alpha (#1)", {"TauCeti/A.lean": HEADER + ALPHA, "TauCeti/B.lean": HEADER,
+                                         "TauCeti/F.lean": HEADER})
+        one = commit(tmp, "x", {"TauCeti/F.lean": HEADER + "public import TauCeti.A\n"})
+        two = commit(tmp, "y", {"TauCeti/F.lean": HEADER + "public import TauCeti.A\npublic import TauCeti.B\n"})
+        forgejo = "forgejo:https://forge.example/team/Math@7#31"
+        rows, _, _ = facts.facade_exports(
+            tmp, two, ["TauCeti/F.lean"], {one: forgejo, two: 5},
+            {one: ["TauCeti/F.lean"], two: ["TauCeti/F.lean"]}, facade_docs(two, {"TauCeti/B.lean": {}}))
+        assert [r["pr"] for r in rows] == [5, forgejo], rows
+
+
+def test_the_export_budget_spans_the_window_and_names_a_module_once():
+    many = [{"module": f"M{i}", "file": f"M{i}.lean", "at_end": True, "more_declarations": 0,
+             "declarations": [{"name": f"M{i}.d{j}", "url": None} for j in range(20)]} for i in range(1000)]
+    rows = [{"gained": many, "lost": []},
+            {"gained": [dict(many[0], declarations=list(many[0]["declarations"]))], "lost": []}]
+    rows, dropped_modules, dropped_names = facts._within_budget(rows)
+    kept = sum(len(r["gained"]) for r in rows)
+    named = sum(len(m["declarations"]) for r in rows for m in r["gained"])
+    assert kept == facts.MAX_EXPORT_MODULES and dropped_modules == 1001 - kept, (kept, dropped_modules)
+    assert named == facts.MAX_EXPORT_DECLS, named
+    assert dropped_names == 20 * facts.MAX_EXPORT_MODULES - named, dropped_names
 
 
 BETA_ONLY = """namespace TauCeti
