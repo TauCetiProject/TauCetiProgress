@@ -22,6 +22,7 @@ import os
 import re
 
 from . import files as files_mod
+from . import imports
 from . import window
 
 LEAN_PREFIX = os.environ.get("TAUCETI_LEAN_ROOT", "TauCeti").replace(".", "/") + "/"
@@ -34,6 +35,8 @@ LEAN_SUFFIX = ".lean"
 # window. Truncation is always recorded, so a report can never read as complete when it is not.
 MAX_DECLS_PER_PR = 40
 MAX_DOC_CHARS = 400
+# Declarations named per module a facade starts or stops re-exporting; the rest are counted.
+MAX_EXPORTED_DECLS = 20
 
 # Each module costs a git blame, so a window touching an enormous number of modules is capped rather
 # than left to run away. The cap is reported when it bites.
@@ -62,14 +65,59 @@ def changed_lean_files(repo_dir, commits):
     documentation page for hundreds of modules that could not contribute a single declaration to
     this report, and then truncating the ones that could.
     """
-    files = set()
+    return sorted({path for touched in lean_files_by_commit(repo_dir, commits).values() for path in touched})
+
+
+def lean_files_by_commit(repo_dir, commits):
+    """`{commit: [Lean files under TauCeti/ it added, modified or renamed]}`."""
+    by_commit = {}
     for commit in commits:
         out = window.git(
             ["diff", "--name-only", "-z", "--diff-filter=AMR", f"{commit}^", commit, "--", LEAN_PREFIX],
             repo_dir,
         )
-        files.update(p for p in out.split("\0") if p.endswith(LEAN_SUFFIX))
-    return sorted(files)
+        by_commit[commit] = [p for p in out.split("\0") if p.endswith(LEAN_SUFFIX)]
+    return by_commit
+
+
+def _exported(docs, paths):
+    rows = []
+    for path in sorted(paths):
+        page = module_page_for_file(path)
+        documented = docs.declarations(page) if page and path in docs.modules else {}
+        names = sorted(documented, key=lambda n: (0 if documented[n]["doc"] else 1, n))
+        rows.append({
+            "module": imports.path_module(path),
+            "file": path,
+            "declarations": [{"name": n, "url": documented[n]["url"]} for n in names[:MAX_EXPORTED_DECLS]],
+            "more_declarations": max(0, len(names) - MAX_EXPORTED_DECLS),
+        })
+    return rows
+
+
+def facade_exports(repo_dir, from_sha, to_sha, facades, pr_of_commit, touched_by_commit, docs):
+    """What each import-only module in `facades` started or stopped re-exporting in the window.
+
+    A facade here is a touched module that defines no documented declaration of its own, so its
+    whole content is its imports. The comparison is of public-import closures at the two window
+    ends, so a public import that was removed or demoted to a plain `import` is reported as lost.
+    """
+    before, after = imports.Headers(repo_dir, from_sha), imports.Headers(repo_dir, to_sha)
+    rows = []
+    for path in facades:
+        old = before.closure(path) if before.exists(path) else set()
+        new = after.closure(path)
+        if old == new:
+            continue
+        prs = sorted({pr_of_commit[c] for c, touched in touched_by_commit.items() if path in touched})
+        rows.append({
+            "module": imports.path_module(path),
+            "file": path,
+            "prs": prs,
+            "gained": _exported(docs, new - old),
+            "lost": _exported(docs, old - new),
+        })
+    return rows
 
 
 def blame_commits(repo_dir, sha, path):
@@ -174,7 +222,8 @@ def collect(repo_dir, from_sha, to_sha, pr_numbers=None, docs=None, documentatio
         raise
     carried_numbers = set((carried or {}).values())
 
-    files = changed_lean_files(repo_dir, pr_of_commit)
+    touched_by_commit = lean_files_by_commit(repo_dir, pr_of_commit)
+    files = sorted({path for touched in touched_by_commit.values() for path in touched})
     required = set(required_modules(repo_dir, from_sha, docs_sha, numbers, touched=files, **history))
     docs.require_coverage(required)  # before presentation limits; no partial coverage accepted
     truncated_modules = 0
@@ -185,6 +234,7 @@ def collect(repo_dir, from_sha, to_sha, pr_numbers=None, docs=None, documentatio
     flat = {}
     per_pr = {}
     removed = 0
+    import_only = []
     for path in files:
         page = module_page_for_file(path)
         if not page:
@@ -194,6 +244,7 @@ def collect(repo_dir, from_sha, to_sha, pr_numbers=None, docs=None, documentatio
             continue
         documented = docs.declarations(page)
         if not documented:
+            import_only.append(path)
             continue
         try:
             blame = blame_commits(repo_dir, docs_sha, path)
@@ -243,12 +294,17 @@ def collect(repo_dir, from_sha, to_sha, pr_numbers=None, docs=None, documentatio
     # undocumented helper. A presentation order, not a judgement.
     ordered = sorted(flat.values(), key=lambda d: (0 if d["doc"] else 1, d["name"]))
 
-    # The backstop, whatever the cause. A window with merged pull requests and no declarations at
-    # all is almost always an extraction that failed, and a report written from it tells the log and
-    # Zulip that nothing happened. Refusing costs little: the cursor does not move, so the next
-    # report covers these pull requests along with whatever follows them. The case it gets wrong, a
-    # window whose pull requests genuinely changed no declaration, waits until one that does lands.
-    if numbers and not ordered:
+    try:
+        exports = facade_exports(repo_dir, from_sha, docs_sha, import_only, pr_of_commit, touched_by_commit, docs)
+    except window.GitError as exc:
+        raise ArtifactError(f"cannot read import headers: {exc}") from exc
+
+    # The backstop, whatever the cause. A window with merged pull requests and no declarations or
+    # facade changes at all is almost always an extraction that failed, and a report written from it
+    # tells the log and Zulip that nothing happened. Refusing costs little: the cursor does not move,
+    # so the next report covers these pull requests along with whatever follows them. The case it
+    # gets wrong, a window whose pull requests genuinely changed neither, waits until one that does lands.
+    if numbers and not ordered and not exports:
         raise FactsError(
             f"no declaration could be attributed to any of the window's {len(numbers)} pull "
             f"request(s) ({len(pr_of_commit)} merge commit(s) found, {len(files)} Lean file(s) "
@@ -263,6 +319,7 @@ def collect(repo_dir, from_sha, to_sha, pr_numbers=None, docs=None, documentatio
         "prs": prs,
         "declarations": ordered,
         "files": files,
+        "exports": exports,
         "counts": {
             "prs": len(prs),
             "declarations": len(ordered),
@@ -271,5 +328,6 @@ def collect(repo_dir, from_sha, to_sha, pr_numbers=None, docs=None, documentatio
             "files": len(files),
             "truncated_declarations": dropped,
             "truncated_modules": truncated_modules,
+            "exports": len(exports),
         },
     }

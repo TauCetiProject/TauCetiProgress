@@ -60,6 +60,44 @@ def _cites(repository, number, content):
     return (repository.repository.key, repository.native_id) == (citation.repository.key, citation.native_id)
 
 
+def _exports_section(exports):
+    """The facade re-export changes, or nothing for facts collected before they were recorded."""
+    if exports is None:
+        return []
+    lines = [
+        "",
+        "## Facade re-exports that changed (ground truth, from import headers)",
+        "",
+        "A facade here is a touched module that defines no declaration of its own. Each entry compares",
+        "the modules it reaches through chains of `public import` at the window's start and end; a",
+        "plain `import` re-exports nothing. A module listed as now re-exported was not reachable",
+        "through that facade before; one listed as no longer re-exported was, and its declarations",
+        "may still exist. Modules and facades not listed here did not change in this window, which",
+        "says nothing about whether they were exported before it.",
+        "",
+    ]
+    if not exports:
+        return lines + ["- No facade's re-exports changed in this window."]
+
+    def modules(rows):
+        out = []
+        for row in rows:
+            names = ", ".join(f"`{d['name']}` <{d['url']}>" if d.get("url") else f"`{d['name']}`"
+                              for d in row["declarations"])
+            more = f", and {row['more_declarations']} more" if row["more_declarations"] else ""
+            out.append(f"  - `{row['module']}`" + (f": {names}{more}" if names else ""))
+        return out
+
+    for entry in exports:
+        cites = ", ".join(files.pr_reference(n, PROJECT_NAME) for n in entry["prs"])
+        lines.append(f"- `{entry['module']}` ({entry['file']}{', ' + cites if cites else ''})")
+        if entry["gained"]:
+            lines += ["  - now re-exports:"] + ["  " + line for line in modules(entry["gained"])]
+        if entry["lost"]:
+            lines += ["  - no longer re-exports:"] + ["  " + line for line in modules(entry["lost"])]
+    return lines
+
+
 def render(plan, fact_data, pr_details, max_declarations=MAX_DECLARATIONS, max_bodies=MAX_BODIES):
     """The context block for one window, as text.
 
@@ -178,6 +216,7 @@ def render(plan, fact_data, pr_details, max_declarations=MAX_DECLARATIONS, max_b
         "request that only adds `public import A` to a facade module makes A's declarations",
         "reachable through that facade without adding anything here. Do not say a declaration is",
         "or is not exported by a facade unless this context states it; a description is not evidence.",
+        "The facade section below is the only such statement it makes.",
         "",
         "Names, kinds and URLs here are the published documentation's own, not anything inferred",
         "from the source. Each entry ends with its documentation URL in angle brackets: use it",
@@ -191,6 +230,8 @@ def render(plan, fact_data, pr_details, max_declarations=MAX_DECLARATIONS, max_b
         url = f" <{d['url']}>" if d.get("url") else ""
         state = "" if d.get("new") else " [revised, not new]"
         body.append(f"- `{d['name']}` ({d['kind']}, {files.pr_reference(d['pr'], PROJECT_NAME)}, {d['file']}){state}{doc}{url}")
+
+    body += _exports_section(fact_data.get("exports"))
 
     body += [
         "",

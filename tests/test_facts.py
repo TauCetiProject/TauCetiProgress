@@ -289,6 +289,96 @@ def test_a_window_with_no_attributable_declarations_is_refused():
             raise AssertionError("expected a refusal, not an empty window")
 
 
+HEADER = "/-\nCopyright (c) 2026 The Tau Ceti contributors.\n-/\nmodule\n\n"
+
+
+def facade_repo(tmp, before, after, extra=None):
+    """`A` defines `alpha` (#1) beside a facade `F` with header `before`; then #3247 sets F's header
+    to `after` and touches nothing else. Returns (start of window, end of window)."""
+    subprocess.run(["git", "init", "-q", "-b", "main", tmp], check=True, capture_output=True)
+    commit(tmp, "init", {"README.md": "x"})
+    start = commit(tmp, "feat: alpha (#1)", {
+        "TauCeti/A.lean": HEADER + ALPHA, "TauCeti/F.lean": HEADER + before + "\n/-! # The facade -/\n",
+        **(extra or {})})
+    end = commit(tmp, "feat: export the endpoint (#3247)",
+                 {"TauCeti/F.lean": HEADER + after + "\n/-! # The facade -/\n"})
+    return start, end
+
+
+def facade_docs(sha, extra=None):
+    return bundle_docs(sha, {"TauCeti/A.lean": {"TauCeti.alpha": ("theorem", 7, 8, ALPHA_DOC)},
+                             "TauCeti/F.lean": {}, **(extra or {})})
+
+
+def export_rows(got):
+    return {e["module"]: ({g["module"]: [d["name"] for d in g["declarations"]] for g in e["gained"]},
+                          {g["module"] for g in e["lost"]}, e["prs"]) for e in got["exports"]}
+
+
+def test_an_import_only_facade_pr_is_reported_from_its_header():
+    """TauCeti#3247: the diff adds `public import` to a facade and no declaration. The window is
+    reported, and the export comes from the header, not from any description."""
+    with tempfile.TemporaryDirectory() as tmp:
+        start, end = facade_repo(tmp, "", "public import TauCeti.A")
+        got = facts.collect(tmp, start, end, docs=facade_docs(end))
+        assert got["declarations"] == [], got["declarations"]
+        assert export_rows(got) == {"TauCeti.F": ({"TauCeti.A": ["TauCeti.alpha"]}, set(), [3247])}, got
+        assert got["exports"][0]["gained"][0]["declarations"][0]["url"].endswith("A.html#TauCeti.alpha")
+        assert got["counts"]["exports"] == 1
+
+
+def test_a_plain_import_re_exports_nothing():
+    with tempfile.TemporaryDirectory() as tmp:
+        start, end = facade_repo(tmp, "", "import TauCeti.A")
+        refused(FactsError, lambda: facts.collect(tmp, start, end, docs=facade_docs(end)),
+                "no declaration could be attributed")
+
+
+def test_public_imports_re_export_transitively_and_plain_ones_stop_the_chain():
+    g = HEADER + "public import TauCeti.A\nimport TauCeti.B\n"
+    b = HEADER + BETA_ONLY
+    with tempfile.TemporaryDirectory() as tmp:
+        start, end = facade_repo(tmp, "", "public import TauCeti.G",
+                                 extra={"TauCeti/G.lean": g, "TauCeti/B.lean": b})
+        got = facts.collect(tmp, start, end, docs=facade_docs(end, {"TauCeti/G.lean": {}}))
+        gained, lost, _ = export_rows(got)["TauCeti.F"]
+        assert gained == {"TauCeti.A": ["TauCeti.alpha"], "TauCeti.G": []}, gained
+        assert lost == set()
+
+
+def test_a_demoted_public_import_is_reported_lost():
+    with tempfile.TemporaryDirectory() as tmp:
+        start, end = facade_repo(tmp, "public import TauCeti.A", "import TauCeti.A")
+        got = facts.collect(tmp, start, end, docs=facade_docs(end))
+        assert export_rows(got) == {"TauCeti.F": ({}, {"TauCeti.A"}, [3247])}, got
+
+
+def test_a_removed_public_import_is_reported_lost():
+    with tempfile.TemporaryDirectory() as tmp:
+        start, end = facade_repo(tmp, "public import TauCeti.A", "")
+        got = facts.collect(tmp, start, end, docs=facade_docs(end))
+        assert export_rows(got) == {"TauCeti.F": ({}, {"TauCeti.A"}, [3247])}, got
+
+
+def test_a_module_with_its_own_declarations_is_not_a_facade():
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run(["git", "init", "-q", "-b", "main", tmp], check=True, capture_output=True)
+        start = commit(tmp, "feat: alpha (#1)", {"TauCeti/A.lean": HEADER + ALPHA})
+        end = commit(tmp, "feat: beta (#2)", {"TauCeti/B.lean": HEADER + "public import TauCeti.A\n" + BETA_ONLY})
+        docs = bundle_docs(end, {"TauCeti/A.lean": {"TauCeti.alpha": ("theorem", 7, 8, ALPHA_DOC)},
+                                 "TauCeti/B.lean": {"TauCeti.beta": ("theorem", 8, 9, BETA_DOC)}})
+        got = facts.collect(tmp, start, end, docs=docs)
+        assert [d["name"] for d in got["declarations"]] == ["TauCeti.beta"]
+        assert got["exports"] == []
+
+
+BETA_ONLY = """namespace TauCeti
+/-- **Beta's theorem.** It states beta. -/
+theorem beta : True := trivial
+end TauCeti
+"""
+
+
 def test_revised_declarations_are_marked_not_new():
     """A declaration whose lines are only partly from this window existed before and was revised."""
     with tempfile.TemporaryDirectory() as tmp:

@@ -149,6 +149,30 @@ def test_declaration_list_does_not_ground_export_claims():
     assert "is or is not exported by a facade unless this context states it" in text
 
 
+def test_facade_exports_are_listed_as_ground_truth():
+    plan, fact_data, prs = make()
+    fact_data["exports"] = [{
+        "module": "TauCeti.F", "file": "TauCeti/F.lean", "prs": [3247],
+        "gained": [{"module": "TauCeti.A", "file": "TauCeti/A.lean", "more_declarations": 2,
+                    "declarations": [{"name": "TauCeti.alpha", "url": "https://docs.example/A.html#a"}]}],
+        "lost": [{"module": "TauCeti.Old", "file": "TauCeti/Old.lean", "declarations": [],
+                  "more_declarations": 0}],
+    }]
+    text = context.render(plan, fact_data, prs)
+    section = text.split("## Facade re-exports")[1].split("## Pull request descriptions")[0]
+    assert "`TauCeti.F` (TauCeti/F.lean, TauCeti#3247)" in section, section
+    assert "now re-exports:" in section and "`TauCeti.alpha` <https://docs.example/A.html#a>, and 2 more" in section
+    assert "no longer re-exports:" in section and "`TauCeti.Old`" in section
+    assert text.index("## Facade re-exports") < text.index("## Pull request descriptions")
+
+
+def test_no_facade_change_is_stated_and_old_facts_render_without_the_section():
+    plan, fact_data, prs = make()
+    assert "## Facade re-exports" not in context.render(plan, fact_data, prs)
+    fact_data["exports"] = []
+    assert "No facade's re-exports changed in this window." in context.render(plan, fact_data, prs)
+
+
 def test_long_body_is_capped():
     plan, fact_data, prs = make(n_prs=1)
     prs[0]["body"] = "x" * (context.MAX_BODY_CHARS * 3)
