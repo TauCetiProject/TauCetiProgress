@@ -9,7 +9,9 @@ files. Do not run git, do not open a pull request, do not edit anything under `_
 1. `__FACTS_FILE__` — **ground truth for this window**, extracted from the diffs by script: for every
    pull request in the window, the declarations it actually added, with the first sentence of each
    docstring. If a result is not in here, it did not land in this window. Trust this over everything
-   else about the window.
+   else about the window. It records where declarations are defined, not which facade modules
+   re-export them: do not say a result is or is not exported by a facade unless the facts file
+   states it.
 2. `__PLAN_FILE__` — the window: which roadmap, which commit range, which pull requests.
 3. `__ROADMAP_DIR__/TauCetiRoadmap/__ROADMAP__/README.md` — the human-written roadmap. This defines
    what "done" means and gives you the project's own names for its layers or lanes. (If that path does

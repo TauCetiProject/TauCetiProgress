@@ -85,6 +85,14 @@ def test_the_prompt_asks_for_no_more_than_the_checked_limit():
     assert files.MAX_SECTION_WORDS >= 300
 
 
+def test_both_status_prompts_separate_existence_from_facade_export():
+    """TauCetiProgress#11: an import-only facade PR adds no declaration, so the declaration list
+    cannot ground an export claim either way."""
+    for name in ("progress.md", "status.md"):
+        text = " ".join((cli.PROMPT_DIR / name).read_text().split())
+        assert "is or is not exported by a facade" in text, name
+
+
 def test_both_status_prompts_are_voyager_shaped_and_bounded():
     """Two prompt interfaces write a STATUS body: the worker's `progress` prompt (both files, driven
     by a plan) and the standalone `status` prompt (one body, no plan). Both are held to the same

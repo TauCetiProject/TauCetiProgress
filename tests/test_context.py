@@ -143,6 +143,12 @@ def test_carried_pull_requests_are_flagged():
     assert "landed before this window" not in context.render(*make())
 
 
+def test_declaration_list_does_not_ground_export_claims():
+    text = " ".join(context.render(*make()).split())
+    assert "not which modules re-export it" in text
+    assert "is or is not exported by a facade unless this context states it" in text
+
+
 def test_long_body_is_capped():
     plan, fact_data, prs = make(n_prs=1)
     prs[0]["body"] = "x" * (context.MAX_BODY_CHARS * 3)
