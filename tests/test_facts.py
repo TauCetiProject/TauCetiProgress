@@ -431,7 +431,7 @@ def test_facades_touched_from_both_forges_sort_without_comparing_kinds():
         one = commit(tmp, "x", {"TauCeti/F.lean": HEADER + "public import TauCeti.A\n"})
         two = commit(tmp, "y", {"TauCeti/F.lean": HEADER + "public import TauCeti.A\npublic import TauCeti.B\n"})
         forgejo = "forgejo:https://forge.example/team/Math@7#31"
-        rows, _, _ = facts.facade_exports(
+        rows, _, _, _ = facts.facade_exports(
             tmp, two, ["TauCeti/F.lean"], {one: forgejo, two: 5},
             {one: ["TauCeti/F.lean"], two: ["TauCeti/F.lean"]}, facade_docs(two, {"TauCeti/B.lean": {}}))
         assert [r["pr"] for r in rows] == [5, forgejo], rows
@@ -442,12 +442,28 @@ def test_the_export_budget_spans_the_window_and_names_a_module_once():
              "declarations": [{"name": f"M{i}.d{j}", "url": None} for j in range(20)]} for i in range(1000)]
     rows = [{"gained": many, "lost": []},
             {"gained": [dict(many[0], declarations=list(many[0]["declarations"]))], "lost": []}]
-    rows, dropped_modules, dropped_names = facts._within_budget(rows)
+    rows, dropped_entries, dropped_modules, dropped_names = facts._within_budget(rows)
     kept = sum(len(r["gained"]) for r in rows)
     named = sum(len(m["declarations"]) for r in rows for m in r["gained"])
+    assert len(rows) == 1 and dropped_entries == 1, (len(rows), dropped_entries)
     assert kept == facts.MAX_EXPORT_MODULES and dropped_modules == 1001 - kept, (kept, dropped_modules)
     assert named == facts.MAX_EXPORT_DECLS, named
     assert dropped_names == 20 * facts.MAX_EXPORT_MODULES - named, dropped_names
+
+
+def test_an_undone_gain_does_not_hide_another_facade_s_declarations():
+    """F1 gains A then loses it; F2 then gains A. F1's undone gain names nothing, so F2 must."""
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run(["git", "init", "-q", "-b", "main", tmp], check=True, capture_output=True)
+        start = commit(tmp, "feat: alpha (#1)", {"TauCeti/A.lean": HEADER + ALPHA,
+                                                 "TauCeti/F1.lean": HEADER, "TauCeti/F2.lean": HEADER})
+        commit(tmp, "feat: F1 exports A (#2)", {"TauCeti/F1.lean": HEADER + "public import TauCeti.A\n"})
+        commit(tmp, "fix: F1 stops (#3)", {"TauCeti/F1.lean": HEADER})
+        end = commit(tmp, "feat: F2 exports A (#4)", {"TauCeti/F2.lean": HEADER + "public import TauCeti.A\n"})
+        got = facts.collect(tmp, start, end, docs=facade_docs(end, {"TauCeti/F1.lean": {}, "TauCeti/F2.lean": {}}))
+        f2 = [e for e in got["exports"] if e["module"] == "TauCeti.F2"]
+        assert [d["name"] for d in f2[0]["gained"][0]["declarations"]] == ["TauCeti.alpha"], got["exports"]
+        assert not f2[0]["gained"][0].get("listed_above")
 
 
 BETA_ONLY = """namespace TauCeti

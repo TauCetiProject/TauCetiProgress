@@ -81,9 +81,9 @@ def _exports_section(exports, counts):
         "",
     ]
     if not exports:
-        return lines + [f"- {inspected} facade module(s) changed directly in this window; none of these "
-                        "changes altered what the facade re-exports." if inspected else
-                        "- No pull request in this window changed a facade module directly."]
+        return lines + [f"- The inspected files include {inspected} facade module(s); none of their "
+                        "changes altered what they re-export." if inspected else
+                        "- No facade module was found among the inspected files."]
 
     def modules(rows):
         out = []
@@ -198,12 +198,13 @@ def render(plan, fact_data, pr_details, max_declarations=MAX_DECLARATIONS, max_b
             f"added more than {facts_mod.MAX_DECLS_PER_PR}."
         )
 
+    export_entries = counts.get("truncated_export_entries") or 0
     export_modules = counts.get("truncated_export_modules") or 0
     export_names = counts.get("truncated_export_declarations") or 0
-    if export_modules or export_names:
+    if export_entries or export_modules or export_names:
         notes.append(
-            f"The facade re-export list omits {export_modules} module(s) and {export_names} "
-            f"declaration name(s) to bound this context. Do not imply it is complete."
+            f"The facade re-export list omits {export_entries} entries, {export_modules} module(s) "
+            f"and {export_names} declaration name(s) to bound this context. Do not imply it is complete."
         )
 
     with_bodies = pr_details[:max_bodies]

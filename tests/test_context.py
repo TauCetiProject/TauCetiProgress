@@ -184,16 +184,18 @@ def test_no_change_is_claimed_only_for_inspected_facades():
     plan, fact_data, prs = make()
     assert "## Facade re-exports" not in context.render(plan, fact_data, prs)
     text = " ".join(export_facts([], facades_inspected=2).split())
-    assert "2 facade module(s) changed directly in this window; none of these changes" in text, text
+    assert "The inspected files include 2 facade module(s); none of their changes" in text, text
     assert "say nothing about facades not listed" in text
     assert "did not change" not in text
     text = export_facts([], facades_inspected=0)
-    assert "No pull request in this window changed a facade module directly." in text
+    assert "No facade module was found among the inspected files." in text
+    assert "No pull request" not in text
 
 
 def test_a_truncated_export_list_says_so():
-    text = export_facts([], truncated_export_modules=940, truncated_export_declarations=1080)
-    assert "omits 940 module(s) and 1080 declaration name(s)" in text, text
+    text = export_facts([], truncated_export_entries=11940, truncated_export_modules=940,
+                        truncated_export_declarations=1080)
+    assert "omits 11940 entries, 940 module(s) and 1080 declaration name(s)" in text, text
 
 
 def test_long_body_is_capped():

@@ -108,7 +108,7 @@ def facade_exports(repo_dir, to_sha, facades, pr_of_commit, touched_by_commit, d
     A facade here is a module a selected commit touched that defines no documented declaration of
     its own. Each commit is compared with its first parent, so the change is credited to the commit
     that made it, and a carried commit behind the window is covered like the window's own.
-    Returns `(rows, dropped_modules, dropped_names)` after the window-wide budget.
+    Returns the rows and omission counts of `_within_budget`.
     """
     headers = {}
 
@@ -143,27 +143,33 @@ def facade_exports(repo_dir, to_sha, facades, pr_of_commit, touched_by_commit, d
 
 def _within_budget(rows):
     """Caps module rows and declaration names across all entries, naming each module's
-    declarations only the first time it appears."""
+    declarations only the first time they are actually listed. An entry left with no module row is
+    dropped. Returns `(rows, dropped_entries, dropped_modules, dropped_names)`."""
     modules_left, names_left = MAX_EXPORT_MODULES, MAX_EXPORT_DECLS
     dropped_modules = dropped_names = 0
     named = set()
+    kept_rows = []
     for row in rows:
         for side in ("gained", "lost"):
             kept = row[side][:modules_left]
             dropped_modules += len(row[side]) - len(kept)
             modules_left -= len(kept)
             row[side] = kept
+        if not row["gained"] and not row["lost"]:
+            continue
+        kept_rows.append(row)
         for module in row["gained"]:
             decls = module["declarations"]
             if module["file"] in named:
                 module["declarations"], module["listed_above"] = [], True
                 continue
-            named.add(module["file"])
             keep = decls[:min(MAX_EXPORTED_DECLS, names_left)]
+            if keep:
+                named.add(module["file"])
             names_left -= len(keep)
             module["declarations"], module["more_declarations"] = keep, len(decls) - len(keep)
             dropped_names += len(decls) - len(keep)
-    return rows, dropped_modules, dropped_names
+    return kept_rows, len(rows) - len(kept_rows), dropped_modules, dropped_names
 
 
 def blame_commits(repo_dir, sha, path):
@@ -341,7 +347,7 @@ def collect(repo_dir, from_sha, to_sha, pr_numbers=None, docs=None, documentatio
     ordered = sorted(flat.values(), key=lambda d: (0 if d["doc"] else 1, d["name"]))
 
     try:
-        exports, dropped_export_modules, dropped_export_names = facade_exports(
+        exports, dropped_export_entries, dropped_export_modules, dropped_export_names = facade_exports(
             repo_dir, docs_sha, import_only, pr_of_commit, touched_by_commit, docs, carried_numbers)
     except window.GitError as exc:
         raise ArtifactError(f"cannot read import headers: {exc}") from exc
@@ -377,6 +383,7 @@ def collect(repo_dir, from_sha, to_sha, pr_numbers=None, docs=None, documentatio
             "truncated_modules": truncated_modules,
             "exports": len(exports),
             "facades_inspected": len(import_only),
+            "truncated_export_entries": dropped_export_entries,
             "truncated_export_modules": dropped_export_modules,
             "truncated_export_declarations": dropped_export_names,
         },
