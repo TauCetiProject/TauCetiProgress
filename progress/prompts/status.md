@@ -87,6 +87,10 @@ Rules:
 - Do not claim a target is complete unless you can point to the declarations that realise it. When
   the evidence is thin, say it is unclear; an honest "not established here" is far better than a
   confident wrong "done".
+- Do not say a result is or is not exported by a facade module unless the supplied context states
+  it. The declaration list records where a declaration is defined, not what imports it: an
+  import-only pull request exposes existing declarations without adding one, and an author's
+  description of such a change is not evidence.
 - Do not restate the roadmap's mathematical exposition. Assume the reader can open the README; your
   job is the status of it.
 - Do not compare against Mathlib's contents beyond what the roadmap or the given material states.
