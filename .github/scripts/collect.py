@@ -158,7 +158,7 @@ def rev_parse(repo, ref):
 
 
 @window.history_round
-def bootstrap_cursor(area, repo=CODE_REPO, ref=CODE_REF, areas=None, upto=None):
+def bootstrap_cursor(area, repo=CODE_REPO, ref=CODE_REF, areas=None, upto=None, clone=None):
     """The legitimate first-report cursor, or None when source history is unavailable.
 
     Invalid protected history configuration is fatal; it must not produce an empty bundle.
@@ -191,16 +191,23 @@ def bootstrap_cursor(area, repo=CODE_REPO, ref=CODE_REF, areas=None, upto=None):
     if not labelled and not areas:
         return None
 
+    if clone is not None:
+        return bootstrap_from_clone(clone, area, labelled, ref=ref, areas=areas, upto=upto)
     with tempfile.TemporaryDirectory() as tmp:
         clone = pathlib.Path(tmp) / "code"
-        cloned = subprocess.run(
-            ["git", "clone", "--filter=blob:none", "--no-checkout", "--single-branch",
-             "--branch", ref, "-q", f"https://github.com/{repo}", str(clone)],
-            capture_output=True, text=True,
-        )
-        if cloned.returncode != 0:
+        if not clone_code(clone, repo, ref):
             return None
         return bootstrap_from_clone(clone, area, labelled, ref=ref, areas=areas, upto=upto)
+
+
+def clone_code(dest, repo=CODE_REPO, ref=CODE_REF):
+    """A commits-only clone of `ref`; False when it could not be made."""
+    cloned = subprocess.run(
+        ["git", "clone", "--filter=blob:none", "--no-checkout", "--single-branch",
+         "--branch", ref, "-q", f"https://github.com/{repo}", str(dest)],
+        capture_output=True, text=True,
+    )
+    return cloned.returncode == 0
 
 
 def bootstrap_from_clone(clone, area, labelled, ref=CODE_REF, areas=None, upto=None):
@@ -312,6 +319,42 @@ def resolve_window(new_progress, repo=CODE_REPO, ref=CODE_REF):
             "to_reachable": to_reachable, "advances": advances}
 
 
+def resolve_section_prs(clone, area, new_progress, old_progress, repo=CODE_REPO):
+    """Where each PR the new section lists landed: in its window, or carriable from behind it.
+
+    `window` is every PR cited on the first-parent chain `(from_sha, to_sha]`, the planner's own
+    reader without the label filter. `carriable` is what the planner may carry (#58): labelled for
+    the roadmap, landed at or behind `from_sha` by a commit citing it only in `Source-PR`, and in no
+    earlier section. Labels are read only when some listed PR is outside the window.
+
+    None when the section, or the history it names, cannot be read; the gate refuses on that.
+    """
+    try:
+        sections = files.parse_sections(new_progress or "")
+    except files.FormatError:
+        return None
+    if not sections:
+        return None
+    section = sections[-1]
+    from_sha, to_sha = section["from_sha"], section["to_sha"]
+    try:
+        if not (window.has_commit(clone, from_sha) and window.has_commit(clone, to_sha)
+                and window.is_ancestor(clone, from_sha, to_sha)):
+            return None
+        in_window = window.window_prs(clone, from_sha, to_sha)
+        carriable = []
+        outside = [n for n in section["prs"] if n not in set(in_window)]
+        # A first report has no earlier section and carries nothing, as in the planner.
+        if outside and old_progress:
+            labelled = gh_mod.closed_prs_for_area(area, repo=repo)
+            behind = plan_mod.PassedCitations(clone, to_sha).behind(
+                from_sha, labelled, files.reported_prs(old_progress))
+            carriable = list(behind)
+    except (window.GitError, gh_mod.GhError, files.FormatError):
+        return None
+    return {"from_sha": from_sha, "to_sha": to_sha, "window": in_window, "carriable": carriable}
+
+
 @window.history_round
 def main(argv=None):
     ap = argparse.ArgumentParser()
@@ -389,6 +432,12 @@ def main(argv=None):
     expected_bootstrap = None
     old_paths = {}
     current_cursor = None
+    # One clone serves the section check and a first report's cursor. Failing to make it is a crash,
+    # not a refusal: nothing is wrong with the report.
+    code_dir = tempfile.TemporaryDirectory()
+    clone = pathlib.Path(code_dir.name) / "code"
+    if area and not clone_code(clone):
+        raise CollectError(f"could not clone {CODE_REPO}@{CODE_REF}")
     parents = {gate.PATH_RE.match(p).group(1) for p in by_path}
     if len(parents) > 1:
         # The gate refuses this too, but collecting a baseline would mean choosing one arbitrarily.
@@ -421,13 +470,14 @@ def main(argv=None):
                 pass  # The pure gate reports the policy mismatch before checking the cursor.
             else:
                 expected_bootstrap = bootstrap_cursor(area, areas=roadmap_areas(args.repo, main_sha),
-                                                      upto=report_to_sha(new_progress))
+                                                      upto=report_to_sha(new_progress), clone=clone)
 
     bundle = {
         "base_repo": args.repo,
         "history_migration_sha256": window.current_migration().digest,
         "history_migration_empty": window.current_migration().empty,
         "code_window": resolve_window(new_progress),
+        "section_prs": resolve_section_prs(clone, area, new_progress, old_progress) if area else None,
         "area_exists": area_exists,
         "expected_bootstrap_from_sha": expected_bootstrap,
         "last_report_at": last_report_at,
@@ -449,6 +499,7 @@ def main(argv=None):
         "old_paths": old_paths,
         "current_main_cursor": current_cursor,
     }
+    code_dir.cleanup()
     pathlib.Path(args.out).write_text(json.dumps(bundle, indent=2), encoding="utf-8")
     print(f"collected: area={area or '(none)'} head={head_sha[:7]} main={main_sha[:7]} "
           f"status={status} behind={behind} files={len(changed)}")

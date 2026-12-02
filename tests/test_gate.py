@@ -94,12 +94,19 @@ def make_window(**over):
     return w
 
 
+def make_section_prs(window=(1, 2, 3), carriable=(), **over):
+    """Where the listed PRs landed, as the collector reads it from TauCeti history."""
+    out = {"from_sha": FROM, "to_sha": TO, "window": list(window), "carriable": list(carriable)}
+    out.update(over)
+    return out
+
+
 NOW = "2026-07-30T12:00:00Z"
 
 
 def call(pr=None, changed=None, tree=None, content=None, cursor=FROM, window=-1,
          old_paths=None, last_report_at=None, now=NOW,
-         area_exists=True, expected_bootstrap=None):
+         area_exists=True, expected_bootstrap=None, section_prs=-1):
     old_status, new_status, old_progress, new_progress = content or make_content()
     return gate.decide(
         pr=pr or make_pr(),
@@ -111,6 +118,7 @@ def call(pr=None, changed=None, tree=None, content=None, cursor=FROM, window=-1,
         new_progress_bytes=new_progress.encode(),
         base_repo=REPO,
         code_window=make_window() if window == -1 else window,
+        section_prs=make_section_prs() if section_prs == -1 else section_prs,
         last_report_at=last_report_at,
         now=now,
         area_exists=area_exists,
@@ -592,6 +600,38 @@ def test_refuses_unknown_header_fields():
 # ----- the command line -------------------------------------------------------------------------
 
 
+# ----- the section's pull requests (#58) ---------------------------------------------------------
+
+
+def test_section_prs_unchecked_is_refused():
+    refuses(lambda: call(section_prs=None), "could not be checked")
+
+
+def test_section_prs_checked_against_another_window_is_refused():
+    refuses(lambda: call(section_prs=make_section_prs(to_sha="e" * 40)), "different window")
+
+
+def test_a_listed_pr_outside_the_window_is_refused():
+    msg = refuses(lambda: call(section_prs=make_section_prs(window=(1, 2))), "cannot be carried")
+    assert "#3" in msg and "#1" not in msg, msg
+
+
+def test_a_carried_pr_is_allowed():
+    call(section_prs=make_section_prs(window=(1, 2), carriable=(3, 99)))
+
+
+def test_a_window_pr_the_section_omits_is_allowed():
+    # Labels decide which window PRs belong to the roadmap; the gate does not read them.
+    call(section_prs=make_section_prs(window=(1, 2, 3, 4)))
+
+
+def test_qualified_keys_are_matched_verbatim():
+    key = "forgejo:https://git.example.org/tauceti/tauceti#7"
+    content = make_content(prs=(1, key))
+    call(content=content, section_prs=make_section_prs(window=(1, key)))
+    refuses(lambda: call(content=content, section_prs=make_section_prs(window=(1,))), key)
+
+
 def test_cli_allows_with_a_result_and_refuses_with_exit_3():
     import contextlib
     import io
@@ -602,7 +642,7 @@ def test_cli_allows_with_a_result_and_refuses_with_exit_3():
         "pr": make_pr(), "changed_files": make_files(), "tree_entries": make_tree(),
         "old_status": old_status, "new_status": new_status, "old_progress": old_progress,
         "new_progress": new_progress, "base_repo": REPO, "code_window": make_window(),
-        "area_exists": True, "collected_at": NOW, "current_main_cursor": FROM,
+        "section_prs": make_section_prs(), "area_exists": True, "collected_at": NOW, "current_main_cursor": FROM,
         "main_sha": MAIN,
         "old_paths": {n: f"TauCetiRoadmap/{AREA}/{n}" for n in ("STATUS.md", "PROGRESS.md")},
     }
