@@ -5,7 +5,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from progress.imports import parse_header  # noqa: E402
+from progress.imports import module_components, module_path, parse_header, path_module  # noqa: E402
 
 failures = []
 
@@ -51,7 +51,21 @@ def test_a_comment_attached_to_a_name_ends_it():
 
 
 def test_guillemets_are_part_of_the_name():
-    assert parse_header("module\npublic import A.«B C».D\n") == (True, [("A.B C.D", True)])
+    assert parse_header("module\npublic import A.«B C».D\n") == (True, [("A.«B C».D", True)])
+
+
+def test_a_quoted_component_maps_to_its_file_even_with_a_dot_inside():
+    assert module_components("A.«B.C».D") == ["A", "B.C", "D"]
+    assert module_path("TauCeti.«A b».C") == "TauCeti/A b/C.lean"
+    assert module_path("A.«B.C».D") == "A/B.C/D.lean"
+    assert path_module("TauCeti/A b/C.lean") == "TauCeti.«A b».C"
+    assert path_module("TauCeti/Foo'/Bar.lean") == "TauCeti.Foo'.Bar"
+    for bad in ("", "A..B", "A.", ".A", "A B", "A.«»", "A.«B"):
+        try:
+            module_components(bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted {bad!r}")
 
 
 for _name, _fn in sorted(globals().items()):

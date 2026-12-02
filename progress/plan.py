@@ -29,8 +29,9 @@ import datetime
 import json
 import pathlib
 import re
+import sys
 
-from . import files, gh, layers as layers_mod, window
+from . import files, gh, imports, layers as layers_mod, window
 from .gate import MIN_REPORT_INTERVAL_HOURS
 from .window import CODE_REF
 
@@ -142,7 +143,8 @@ def read_sub_roadmaps(roadmap_dir, area, rel_dir):
         if not ((child / "README.md").is_file() and (child / "Suggested.lean").is_file()):
             continue
         if not re.match(r"\A[A-Za-z0-9]+\Z", child.name):
-            print(f"{area}/{child.name}: not an alphanumeric directory name; its layers stay unassessed")
+            print(f"{area}/{child.name}: not an alphanumeric directory name; its layers stay unassessed",
+                  file=sys.stderr)
             continue
         text = (child / "README.md").read_text(encoding="utf-8")
         found = layers_mod.headings(text)
@@ -153,8 +155,12 @@ def read_sub_roadmaps(roadmap_dir, area, rel_dir):
     return out
 
 
-# A Lean module name: dot-separated components, guillemet-quoted ones allowed.
-_MODULE_RE = re.compile(r"\A(?:«[^»]+»|[^\s.«»]+)(?:\.(?:«[^»]+»|[^\s.«»]+))*\Z")
+def _is_module_name(text):
+    try:
+        imports.module_components(text)
+    except ValueError:
+        return False
+    return True
 
 
 def read_area_facades(roadmap_dir, rel_dir):
@@ -170,20 +176,20 @@ def read_area_facades(roadmap_dir, rel_dir):
     try:
         import tomllib
     except ModuleNotFoundError:  # Python 3.10
-        print(f"{rel_dir}/{METADATA_NAME}: tomllib needs Python 3.11; facades not read")
+        print(f"{rel_dir}/{METADATA_NAME}: tomllib needs Python 3.11; facades not read", file=sys.stderr)
         return []
     try:
         raw = tomllib.loads(path.read_text(encoding="utf-8")).get("facades", [])
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
-        print(f"{rel_dir}/{METADATA_NAME}: not valid TOML ({exc}); facades not read")
+        print(f"{rel_dir}/{METADATA_NAME}: not valid TOML ({exc}); facades not read", file=sys.stderr)
         return []
     if not isinstance(raw, list):
-        print(f"{rel_dir}/{METADATA_NAME}: `facades` is not a list; facades not read")
+        print(f"{rel_dir}/{METADATA_NAME}: `facades` is not a list; facades not read", file=sys.stderr)
         return []
     out = []
     for module in raw:
-        if not (isinstance(module, str) and _MODULE_RE.match(module)):
-            print(f"{rel_dir}/{METADATA_NAME}: {module!r} is not a module name; dropped")
+        if not (isinstance(module, str) and _is_module_name(module)):
+            print(f"{rel_dir}/{METADATA_NAME}: {module!r} is not a module name; dropped", file=sys.stderr)
         elif module not in out:
             out.append(module)
     return out

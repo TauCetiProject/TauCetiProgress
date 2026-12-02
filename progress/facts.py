@@ -187,8 +187,9 @@ def roadmap_facades(repo_dir, sha, facades, declarations):
             continue
         reach = headers.closure(path) | {path}
         # The facade's own subtree first, so the cap drops shared infrastructure before its results.
-        modules = sorted((imports.path_module(p) for p in reach - {path}),
-                         key=lambda m: (not m.startswith(module + "."), m))
+        subtree = path[: -len(".lean")] + "/"
+        modules = [imports.path_module(p) for p in sorted(reach - {path},
+                                                          key=lambda p: (not p.startswith(subtree), p))]
         rows.append({"module": module, "file": path, "exists": True,
                      "modules": modules[:MAX_FACADE_MODULES],
                      "more_modules": max(0, len(modules) - MAX_FACADE_MODULES),
@@ -272,9 +273,14 @@ def collect(repo_dir, from_sha, to_sha, pr_numbers=None, docs=None, documentatio
             history = history_options_from_record(source_record)
         except (ValueError, TypeError):
             raise ReplanRequired("invalid saved source repository binding; replan") from None
-    if facades is not None and (not isinstance(facades, list)
-                                or not all(isinstance(m, str) and m for m in facades)):
-        raise ReplanRequired("invalid saved roadmap facades; replan the window")
+    if facades is not None:
+        try:
+            if not isinstance(facades, list) or not all(isinstance(m, str) for m in facades):
+                raise ValueError
+            for module in facades:
+                imports.module_components(module)
+        except ValueError:
+            raise ReplanRequired("invalid saved roadmap facades; replan the window") from None
     if documentation is None and docs is None:
         raise ReplanRequired("the plan pins no documentation facts; replan the window")
     if documentation is not None and not isinstance(documentation, dict):

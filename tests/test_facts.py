@@ -600,13 +600,36 @@ def test_a_facade_lists_its_own_submodules_before_shared_ones():
         assert row["modules"] == ["TauCeti.Z.Sub", "TauCeti.A"], row
 
 
+def test_a_quoted_facade_name_from_metadata_finds_its_file():
+    """`TauCeti.«A b».C` lives at `TauCeti/A b/C.lean`; read from metadata, it is found, it exports
+    the window's declaration, and it reaches a quoted module it imports by that spelling."""
+    from progress import plan as plan_mod
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as roadmap:
+        subprocess.run(["git", "init", "-q", "-b", "main", tmp], check=True, capture_output=True)
+        root = commit(tmp, "init", {"README.md": "x"})
+        end = commit(tmp, "feat: alpha (#101)", {
+            "TauCeti/A.lean": ALPHA, "TauCeti/A b/C.lean": HEADER + "public import TauCeti.«D.E»\n",
+            "TauCeti/D.E.lean": HEADER + "public import TauCeti.A\n"})
+        (pathlib.Path(roadmap) / "Area").mkdir()
+        (pathlib.Path(roadmap) / "Area" / "metadata.toml").write_text(
+            'facades = ["TauCeti.«A b».C"]\n', encoding="utf-8")
+        declared = plan_mod.read_area_facades(roadmap, "Area")
+        docs = docs_for(end, with_beta=False,
+                        extra={"TauCeti/A b/C.lean": {}, "TauCeti/D.E.lean": {}})
+        row, = facts.collect(tmp, root, end, docs=docs, facades=declared)["facades"]
+        assert row["exists"] and row["file"] == "TauCeti/A b/C.lean", row
+        assert row["modules"] == ["TauCeti.A", "TauCeti.«D.E»"], row
+        assert row["exposes"] == ["TauCeti.alpha"], row
+
+
 def test_a_plan_without_facades_records_none_and_a_bad_list_is_refused():
     with tempfile.TemporaryDirectory() as tmp:
         root, end = declared_repo(tmp)
         assert "facades" not in facts.collect(tmp, root, end, docs=declared_docs(end))
         assert facts.collect(tmp, root, end, docs=declared_docs(end), facades=[])["facades"] == []
-        refused(ReplanRequired, lambda: facts.collect(tmp, root, end, docs=declared_docs(end),
-                                                      facades="TauCeti.F"), "roadmap facades")
+        for bad in ("TauCeti.F", ["TauCeti..F"], [3]):
+            refused(ReplanRequired, lambda: facts.collect(tmp, root, end, docs=declared_docs(end),
+                                                          facades=bad), "roadmap facades")
 
 
 def test_cli_facts_reports_a_refusal_as_an_error():
