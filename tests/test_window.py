@@ -701,6 +701,36 @@ def test_an_ordinary_area_has_no_sub_roadmaps():
         (refs / "README.md").write_text("### Layer 0: a paper\n", encoding="utf-8")
         assert plan_against(code, roadmap, shas[2], {"Curves": [1, 2]})["sub_roadmaps"] == []
 
+
+def test_the_plan_carries_the_facades_the_roadmap_declares():
+    """`metadata.toml` may name the roadmap's facade modules; the plan carries them in order, once
+    each. An area without the key, or without the file, declares none."""
+    with tempfile.TemporaryDirectory() as code, tempfile.TemporaryDirectory() as roadmap:
+        shas = make_repo(code, ["init", "a (#1)", "b (#2)"])
+        make_roadmap(roadmap, {"Curves": None})
+        meta = pathlib.Path(roadmap) / "TauCetiRoadmap" / "Curves" / "metadata.toml"
+        assert plan_against(code, roadmap, shas[2], {"Curves": [1, 2]})["facades"] == []
+        meta.write_text('topic = "math.AG"\n', encoding="utf-8")
+        assert plan_against(code, roadmap, shas[2], {"Curves": [1, 2]})["facades"] == []
+        meta.write_text('topic = "math.AG"\nfacades = ["TauCeti.Curves", "TauCeti.«Weird».X", '
+                        '"TauCeti.Curves"]\n', encoding="utf-8")
+        got = plan_against(code, roadmap, shas[2], {"Curves": [1, 2]})
+        assert got["facades"] == ["TauCeti.Curves", "TauCeti.«Weird».X"], got["facades"]
+
+
+def test_a_malformed_facade_declaration_is_dropped_not_fatal():
+    with tempfile.TemporaryDirectory() as roadmap:
+        base = pathlib.Path(roadmap) / "Area"
+        base.mkdir()
+        meta = base / "metadata.toml"
+        meta.write_text('facades = ["TauCeti.Ok", "TauCeti..Bad", "has space", 3]\n', encoding="utf-8")
+        assert plan.read_area_facades(roadmap, "Area") == ["TauCeti.Ok"]
+        meta.write_text('facades = "TauCeti.NotAList"\n', encoding="utf-8")
+        assert plan.read_area_facades(roadmap, "Area") == []
+        meta.write_text('facades = [\n', encoding="utf-8")
+        assert plan.read_area_facades(roadmap, "Area") == []
+
+
 for _name, _fn in sorted(globals().items()):
     if _name.startswith("test_") and callable(_fn):
         check(_name, _fn)

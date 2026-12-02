@@ -143,6 +143,7 @@ def cmd_facts(args):
         with window.using_migration(migration):
             result = facts.collect(args.code_dir, p["from_sha"], p["to_sha"], pr_numbers=p["prs"],
                                    documentation=pin, bundle_path=bundle_path, carried=carried,
+                                   facades=p.get("facades"),
                                    **({"source_record": p["source"]} if "source" in p else {}))
     except DocsGenerationChanged as exc:
         return _generation_changed("facts", exc)

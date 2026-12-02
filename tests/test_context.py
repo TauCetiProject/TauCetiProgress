@@ -198,6 +198,43 @@ def test_a_truncated_export_list_says_so():
     assert "omits 11940 entries, 940 module(s) and 1080 declaration name(s)" in text, text
 
 
+def facade_row(module, exposes=(), modules=(), more=0, exists=True):
+    return {"module": module, "file": module.replace(".", "/") + ".lean", "exists": exists,
+            "modules": list(modules), "more_modules": more, "exposes": list(exposes)}
+
+
+def test_declared_facades_say_which_listed_declarations_they_export():
+    plan, fact_data, prs = make(n_decls=3)
+    fact_data["facades"] = [
+        facade_row("TauCeti.PDE", exposes=["d0", "d2", "hidden"], modules=["TauCeti.PDE.F0", "TauCeti.PDE.F2"], more=4),
+        facade_row("TauCeti.PDE.Extra"),
+        facade_row("TauCeti.PDE.Later", exists=False),
+    ]
+    text = context.render(plan, fact_data, prs, max_declarations=3)
+    section = text.split("## The roadmap's facades")[1].split("## Pull request descriptions")[0]
+    assert "`TauCeti.PDE` (TauCeti/PDE.lean) reaches `TauCeti.PDE.F0`, `TauCeti.PDE.F2`, and 4 more." in section
+    assert "it exports `d0`, `d2`." in section and "hidden" not in section, section
+    assert "`TauCeti.PDE.Extra` (TauCeti/PDE/Extra.lean) reaches no other module" in section
+    assert "it exports none." in section
+    assert "`TauCeti.PDE.Later` (TauCeti/PDE/Later.lean) does not exist at the window end." in section
+    assert "Declarations listed above that no facade exports: `d1`." in section, section
+    assert "The facade sections below are the only such statements it makes." in text
+
+
+def test_no_facade_section_without_declared_facades():
+    plan, fact_data, prs = make()
+    assert "roadmap's facades" not in context.render(plan, fact_data, prs)
+    fact_data["facades"] = []
+    assert "roadmap's facades" not in context.render(plan, fact_data, prs)
+
+
+def test_only_missing_facades_make_no_claim_about_the_declarations():
+    plan, fact_data, prs = make()
+    fact_data["facades"] = [facade_row("TauCeti.PDE", exists=False)]
+    text = context.render(plan, fact_data, prs)
+    assert "does not exist at the window end" in text and "no facade exports" not in text
+
+
 def test_long_body_is_capped():
     plan, fact_data, prs = make(n_prs=1)
     prs[0]["body"] = "x" * (context.MAX_BODY_CHARS * 3)
