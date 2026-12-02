@@ -223,6 +223,8 @@ class SourceWindows(unittest.TestCase):
                                                           include_uncited=True) for revision in revisions}
 
         expected = read_all()  # no round: every answer is git's own
+        ancestry = {(a, b): window.is_ancestor(self.root, a, b) for a in commits for b in commits}
+        numbers = {c: window.first_parent_prs(self.root, c, include_uncited=True) for c in commits}
         self.assertEqual([sha for sha, _ in expected[f"{side[1]}..{chain[-1]}"]], [chain[-1], chain[-2], chain[-3]])
         original = window.git_history.read
         reads = []
@@ -236,6 +238,15 @@ class SourceWindows(unittest.TestCase):
             window.first_parent_sources(self.root, chain[-1], legacy_repository=self.github)
             first = len(reads)
             self.assertEqual(read_all(), expected)
+            with patch.object(window.subprocess, "run", wraps=subprocess.run) as git_runs:
+                self.assertEqual({(a, b): window.is_ancestor(self.root, a, b) for a in commits for b in commits},
+                                 ancestry)
+                # Only a pair with a commit off the chain goes to git.
+                self.assertEqual(git_runs.call_count, len(commits) ** 2 - len(chain) ** 2)
+            for _ in range(2):
+                again = {c: window.first_parent_prs(self.root, c, include_uncited=True) for c in commits}
+                self.assertEqual(again, numbers)
+                again[chain[-1]].clear()  # a caller's list is its own
             return first
 
         with patch.object(window.git_history, "read", side_effect=counted):
@@ -247,6 +258,7 @@ class SourceWindows(unittest.TestCase):
         for revision in reads[first:]:
             self.assertFalse(set(revision.split("..")) <= on_chain, revision)
         self.assertIsNone(window._HISTORY_CHAIN.get())
+        self.assertIsNone(window._HISTORY_PRS.get())
 
     def test_round_cache_bounds_and_legacy_namespaces_are_kept_separate(self):
         one = self.commit("one (#1)")

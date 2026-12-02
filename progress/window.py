@@ -26,6 +26,7 @@ from .provenance import (MigrationMap, ProvenanceError, commit_sources, configur
 
 _HISTORY_ROUND = ContextVar("progress_history_round", default=None)
 _HISTORY_CHAIN = ContextVar("progress_history_chain", default=None)
+_HISTORY_PRS = ContextVar("progress_history_prs", default=None)
 _MIGRATION = ContextVar("progress_history_migration", default=None)
 MAX_HISTORY_ENTRIES = 4
 MAX_HISTORY_ROWS = 100_000
@@ -38,12 +39,14 @@ def history_round(function):
         migration = current_migration()
         token = _HISTORY_ROUND.set({})
         chain = _HISTORY_CHAIN.set({})
+        prs = _HISTORY_PRS.set({})
         policy = _MIGRATION.set(migration)
         try:
             return function(*args, **kwargs)
         finally:
             _HISTORY_ROUND.reset(token)
             _HISTORY_CHAIN.reset(chain)
+            _HISTORY_PRS.reset(prs)
             _MIGRATION.reset(policy)
     return run
 
@@ -157,6 +160,11 @@ def is_ancestor(repo_dir, maybe_ancestor, descendant):
     the history was rewritten or the cursor refers to another repository, and computing a range
     from it would silently produce nonsense.
     """
+    # Two commits of the round's chain: the older is the ancestor. git takes 0.15 s to say so on
+    # TauCeti, and a planning round asks some three thousand times.
+    chain = (_HISTORY_CHAIN.get() or {}).get(os.path.abspath(repo_dir))
+    if chain is not None and maybe_ancestor in chain[1] and descendant in chain[1]:
+        return chain[1][maybe_ancestor] >= chain[1][descendant]
     proc = subprocess.run(
         ["git", "-C", str(repo_dir), "merge-base", "--is-ancestor", maybe_ancestor, descendant],
         capture_output=True,
@@ -327,6 +335,16 @@ def first_parent_prs(repo_dir, revision, *, repository=None, legacy_repository=N
         sources = commit_sources()
     except ProvenanceError as error:
         raise GitError(str(error)) from None
+    # A commit's whole history is asked for once per roadmap with the same arguments (the tip, by
+    # `unaccounted_prs`, `earliest_merged`, `bootstrap_from_sha`), and resolving 54,000 citations
+    # each time was a third of a planning round. The answer holds a reference to the migration map
+    # so that its identity cannot be reused within the round.
+    memo, key = _HISTORY_PRS.get(), None
+    if memo is not None and ".." not in revision:
+        key = (os.path.abspath(repo_dir), immutable_revision(repo_dir, revision), repository, legacy_repository,
+               legacy_through, id(migration), sources, include_uncited, repository_id)
+        if key in memo:
+            return list(memo[key][1])
     out = []
     seen = {}
     for sha, citation in first_parent_sources(repo_dir, revision, repository=repository,
@@ -348,6 +366,11 @@ def first_parent_prs(repo_dir, revision, *, repository=None, legacy_repository=N
             out.append((sha, number))
         except ProvenanceError as error:
             raise GitError(f"commit {sha[:12]}: {error}") from None
+    if key is not None and len(out) <= MAX_HISTORY_ROWS \
+            and (_HISTORY_CHAIN.get() or {}).get(key[0], ((), {}))[1].get(key[1]) is not None:
+        while len(memo) >= MAX_HISTORY_ENTRIES:
+            del memo[next(iter(memo))]
+        memo[key] = (migration, tuple(out))
     return out
 
 
