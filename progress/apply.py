@@ -34,7 +34,7 @@ import pathlib
 import re
 import subprocess
 
-from . import files, gh, layers as layers_mod, window
+from . import files, gh, layers as layers_mod, publication_input, window
 
 BRANCH_PREFIX = "progress/"
 # Recorded in the PR body so a reader (and the merge gate) can tell which TauCetiProgress produced
@@ -203,6 +203,111 @@ def remote_branch_exists(roadmap_dir, branch, remote="origin"):
     return proc.returncode == 0
 
 
+def require_commit_input(plan, revision, roadmap_dir):
+    """Check the commit's input trailer before any retained report is reused."""
+    size = _run(["git", "cat-file", "-s", revision], roadmap_dir).stdout.strip()
+    if not size.isdigit() or int(size) > 128 * 1024:
+        raise publication_input.InputMismatch("retained report commit metadata is too large")
+    message = _run(["git", "show", "-s", "--format=%B", revision, "--"], roadmap_dir).stdout
+    publication_input.require_message(plan, message)
+
+
+def refresh_canonical_main(roadmap_dir):
+    fetched = _run(["git", "fetch", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main"],
+                   roadmap_dir, check=False)
+    if fetched.returncode:
+        raise RemoteUnavailable(f"could not refresh canonical main: {fetched.stderr.strip()[:200]}")
+
+
+def on_canonical_main(commit, roadmap_dir):
+    """Whether `commit` is on `origin/main`, refetching it once before answering no.
+
+    A peer can prepare and push the same window from a newer main than this checkout last fetched.
+    """
+    for attempt in range(2):
+        if attempt:
+            refresh_canonical_main(roadmap_dir)
+        ancestor = _run(["git", "merge-base", "--is-ancestor", commit, "origin/main"],
+                        roadmap_dir, check=False)
+        if ancestor.returncode not in (0, 1):
+            raise ApplyError("could not inspect retained report ancestry")
+        if ancestor.returncode == 0:
+            return True
+    return False
+
+
+def moved_window(plan, roadmap_dir):
+    """The exit code when `origin/main` no longer records the plan's start, else None."""
+    present = _run(["git", "ls-tree", "--name-only", "origin/main", "--", plan["progress_path"]],
+                   roadmap_dir).stdout.strip()
+    progress = _run(["git", "show", f"origin/main:{plan['progress_path']}"], roadmap_dir).stdout if present else ""
+    live_cursor = files.cursor(progress)
+    if live_cursor and live_cursor != plan["from_sha"]:
+        print("prepared report window is no longer current; preserving its prose and branch")
+        return EX_NOPROGRESS if live_cursor == plan["to_sha"] else EX_RETAINED
+    return None
+
+
+def validate_retained_report(plan, revision, roadmap_dir):
+    """Bind the actual candidate's inputs, ancestry and generated file window."""
+    require_commit_input(plan, revision, roadmap_dir)
+    parent = _run(["git", "rev-parse", f"{revision}^"], roadmap_dir).stdout.strip()
+    paths = _run(["git", "diff", "--name-only", parent, revision], roadmap_dir).stdout.split()
+    if sorted(paths) != sorted([plan["status_path"], plan["progress_path"]]):
+        raise publication_input.InputMismatch("retained report paths differ")
+    if not on_canonical_main(parent, roadmap_dir):
+        raise publication_input.InputMismatch("retained report is not based on canonical main")
+
+    def file_at(ref, path):
+        present = _run(["git", "ls-tree", "--name-only", ref, "--", path], roadmap_dir).stdout.strip()
+        return _run(["git", "show", f"{ref}:{path}"], roadmap_dir).stdout if present else None
+
+    try:
+        header = files.validate_update(
+            plan["roadmap"], file_at(parent, plan["status_path"]), file_at(revision, plan["status_path"]),
+            file_at(parent, plan["progress_path"]) or files.new_progress_file(plan["roadmap"]),
+            file_at(revision, plan["progress_path"]), expect_from_sha=plan["from_sha"],
+        )
+        if header["to_sha"] != plan["to_sha"] or header["prs"] != files.sorted_prs(plan["prs"]):
+            raise files.FormatError("saved branch window differs from the plan")
+    except (files.FormatError, TypeError) as exc:
+        raise publication_input.InputMismatch(str(exc)) from None
+    return header
+
+
+def require_remote_input(plan, branch, remote, roadmap_dir):
+    """Fetch and validate the exact remote candidate; never reset, rewrite or relabel it."""
+    result = _run(["git", "ls-remote", "--exit-code", "--heads", remote, "refs/heads/" + branch],
+                  roadmap_dir, check=False)
+    rows = [line.split() for line in result.stdout.splitlines()]
+    if result.returncode or len(rows) != 1 or len(rows[0]) != 2 \
+            or rows[0][1] != "refs/heads/" + branch or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", rows[0][0]):
+        raise RemoteUnavailable("retained remote report candidate is unavailable")
+    revision = rows[0][0]
+    fetched = _run(["git", "fetch", "--no-tags", remote, revision], roadmap_dir, check=False)
+    if fetched.returncode:
+        raise RemoteUnavailable("retained remote report candidate could not be fetched")
+    validate_retained_report(plan, revision, roadmap_dir)
+    return revision
+
+
+def require_pending_input(plan, branch, roadmap_dir):
+    """Uncommitted report files are reused only under the inputs recorded before they were written."""
+    key = f"branch.{branch}.tauceti-progress-input"
+    saved = _run(["git", "config", "--local", "--get", key], roadmap_dir, check=False)
+    if saved.returncode not in (0, 1):
+        raise ApplyError("could not inspect prepared report branch inputs")
+    if saved.returncode == 0:
+        if saved.stdout.strip() != publication_input.digest(plan):
+            raise publication_input.InputMismatch("uncommitted report source or factual policy differs")
+        return
+    dirty = _run(["git", "status", "--porcelain", "--untracked-files=all", "--",
+                  plan["status_path"], plan["progress_path"]], roadmap_dir).stdout.strip()
+    if dirty and not publication_input.legacy_empty(plan):
+        raise publication_input.InputMismatch("uncommitted report inputs are unknown; preserve its prepared prose")
+    _run(["git", "config", "--local", key, publication_input.digest(plan)], roadmap_dir)
+
+
 def fork_args(repo):
     """The `gh` arguments that create `repo`'s fork for the authenticated user, or find it if present.
 
@@ -323,6 +428,12 @@ def run(plan, status_body_file, section_body_file, roadmap_dir, dry_run=False, v
         raise ApplyError("this plan requires its qualified source publisher; preserve the prepared report")
     roadmap_dir = pathlib.Path(roadmap_dir)
     branch = branch_name(plan)
+    try:
+        if publication_input.record(plan)["history_migration_sha256"] != window.current_migration().digest:
+            raise publication_input.InputMismatch("prepared report history policy is not the selected policy")
+    except publication_input.InputMismatch as exc:
+        print(f"{exc}; preserving prepared report")
+        return EX_RETAINED
 
     # --- reconcile before acting ---------------------------------------------------------------
     # A MERGED pull request from anyone is authoritative: the window is published, full stop.
@@ -358,11 +469,9 @@ def run(plan, status_body_file, section_body_file, roadmap_dir, dry_run=False, v
         tree = _run(["git", "ls-tree", "--name-only", ref, "--", path], roadmap_dir)
         return _run(["git", "show", f"{ref}:{path}"], roadmap_dir).stdout if tree.stdout.strip() else None
 
-    current_progress = base_file("origin/main", plan["progress_path"])
-    live_cursor = files.cursor(current_progress or "")
-    if live_cursor and live_cursor != plan["from_sha"]:
-        print("prepared report window is no longer current; preserving its prose and branch")
-        return EX_NOPROGRESS if live_cursor == plan["to_sha"] else EX_RETAINED
+    moved = moved_window(plan, roadmap_dir)
+    if moved:
+        return moved
 
     local = _run(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"],
                  roadmap_dir, check=False)
@@ -378,29 +487,23 @@ def run(plan, status_body_file, section_body_file, roadmap_dir, dry_run=False, v
     if local.returncode == 0 and not pending_commit:
         # Validate the saved commit against its own parent. Unrelated merges on
         # main and renderer upgrades must not change or regenerate this report.
-        parent = _run(["git", "rev-parse", f"{branch}^"], roadmap_dir).stdout.strip()
-        ancestor = _run(["git", "merge-base", "--is-ancestor", parent, "origin/main"],
-                        roadmap_dir, check=False)
-        if ancestor.returncode not in (0, 1):
-            raise ApplyError("could not inspect retained branch ancestry")
-        paths = _run(["git", "diff", "--name-only", parent, branch], roadmap_dir).stdout.split()
-        if ancestor.returncode or sorted(paths) != sorted([plan["status_path"], plan["progress_path"]]):
-            print("retained progress branch ancestry or paths differ; preserving it for recovery")
-            return EX_RETAINED
-        old_status = base_file(parent, plan["status_path"])
-        old_progress = base_file(parent, plan["progress_path"]) or files.new_progress_file(plan["roadmap"])
-        status_text = base_file(branch, plan["status_path"])
-        progress_text = base_file(branch, plan["progress_path"])
         try:
-            header = files.validate_update(plan["roadmap"], old_status, status_text, old_progress,
-                                           progress_text, expect_from_sha=plan["from_sha"])
-            if header["to_sha"] != plan["to_sha"] or header["prs"] != files.sorted_prs(plan["prs"]):
-                raise files.FormatError("saved branch window differs from the plan")
-        except (files.FormatError, TypeError) as exc:
+            header = validate_retained_report(plan, branch, roadmap_dir)
+        except publication_input.InputMismatch as exc:
             print(f"retained progress branch cannot publish ({exc}); preserving it for recovery")
             return EX_RETAINED
+        # Validation may have refreshed `origin/main`.
+        moved = moved_window(plan, roadmap_dir)
+        if moved:
+            return moved
         _run(["git", "checkout", "-q", branch], roadmap_dir)
     else:
+        if pending_commit:
+            try:
+                require_pending_input(plan, branch, roadmap_dir)
+            except publication_input.InputMismatch as exc:
+                print(f"{exc}; preserving uncommitted report")
+                return EX_RETAINED
         status_body = pathlib.Path(status_body_file).read_text(encoding="utf-8")
         section_body = pathlib.Path(section_body_file).read_text(encoding="utf-8")
         status_path = roadmap_dir / plan["status_path"]
@@ -426,13 +529,16 @@ def run(plan, status_body_file, section_body_file, roadmap_dir, dry_run=False, v
             _run(["git", "checkout", "-q", branch], roadmap_dir)
         else:
             _run(["git", "checkout", "-q", "-b", branch, "origin/main"], roadmap_dir)
+            _run(["git", "config", "--local", f"branch.{branch}.tauceti-progress-input",
+                  publication_input.digest(plan)], roadmap_dir)
         status_path.write_text(status_text, encoding="utf-8")
         progress_path.write_text(progress_text, encoding="utf-8")
         _run(["git", "add", "--", plan["status_path"], plan["progress_path"]], roadmap_dir)
         changed = _run(["git", "diff", "--cached", "--name-only"], roadmap_dir).stdout.split()
         if sorted(changed) != sorted([plan["status_path"], plan["progress_path"]]):
             raise ApplyError(f"staged paths are {changed}, expected exactly the two generated files")
-        _run(["git", "commit", "-q", "-m", pr_title(plan), "-m", f"Window {plan['from_sha'][:7]}..{plan['to_sha'][:7]}"],
+        _run(["git", "commit", "-q", "-m", pr_title(plan), "-m", f"Window {plan['from_sha'][:7]}..{plan['to_sha'][:7]}",
+              "-m", publication_input.TRAILER + publication_input.digest(plan)],
              roadmap_dir)
     title = pr_title(plan)
     body = pr_body(plan, header, version=version)
@@ -443,11 +549,10 @@ def run(plan, status_body_file, section_body_file, roadmap_dir, dry_run=False, v
         return 0
 
     # The branch already existing means a previous run (ours, or a peer racing us for the same window)
-    # got this far and then died before opening the pull request. Leave its content alone and just open
-    # the pull request for it: the branch name is a pure function of the window, so whatever is there is
-    # a valid report for exactly this window, and overwriting it could clobber a peer's push moments
-    # after it happened. Only push when nothing is there, and create-only so a concurrent push loses
-    # rather than being silently overwritten.
+    # got this far and then died before opening the pull request. Leave its content alone: overwriting
+    # it could clobber a peer's push moments after it happened. Only push when nothing is there, and
+    # create-only so a concurrent push loses rather than being silently overwritten. Whatever is there
+    # is fetched and checked against this plan's inputs before a pull request describes it.
     # Resolved here, after the dry-run return, because it can create a fork as a side effect.
     remote, fork_owner = push_target(roadmap_dir)
     if remote_branch_exists(roadmap_dir, branch, remote):
@@ -465,6 +570,15 @@ def run(plan, status_body_file, section_body_file, roadmap_dir, dry_run=False, v
                 return EX_RETAINED
             if not remote_branch_exists(roadmap_dir, branch, remote):
                 raise RemoteUnavailable("report push did not produce a visible branch; retaining prepared report")
+
+    try:
+        require_remote_input(plan, branch, remote, roadmap_dir)
+    except publication_input.InputMismatch as exc:
+        print(f"{exc}; preserving local and remote reports")
+        return EX_RETAINED
+    moved = moved_window(plan, roadmap_dir)
+    if moved:
+        return moved
 
     # Re-check between push and create: another worker may have opened the PR for this exact window
     # in the meantime, and the branch name is deterministic so it would be the same branch.
