@@ -327,7 +327,8 @@ def resolve_section_prs(clone, area, new_progress, old_progress, repo=CODE_REPO)
     the roadmap, landed at or behind `from_sha` by a commit citing it only in `Source-PR`, and in no
     earlier section. Labels are read only when some listed PR is outside the window.
 
-    None when the section, or the history it names, cannot be read; the gate refuses on that.
+    None when the section, or the history it names, cannot be read; the gate refuses on that. A
+    failed label read raises `CollectError` instead.
     """
     try:
         sections = files.parse_sections(new_progress or "")
@@ -343,14 +344,19 @@ def resolve_section_prs(clone, area, new_progress, old_progress, repo=CODE_REPO)
             return None
         in_window = window.window_prs(clone, from_sha, to_sha)
         carriable = []
-        outside = [n for n in section["prs"] if n not in set(in_window)]
+        in_window_set = set(in_window)
+        outside = [n for n in section["prs"] if n not in in_window_set]
         # A first report has no earlier section and carries nothing, as in the planner.
         if outside and old_progress:
-            labelled = gh_mod.closed_prs_for_area(area, repo=repo)
+            try:
+                labelled = gh_mod.closed_prs_for_area(area, repo=repo)
+            except gh_mod.GhError as exc:
+                # A crash, so the report is offered again; a refusal would hold it for a day.
+                raise CollectError(f"reading the roadmap/{area} labels failed: {exc}") from None
             behind = plan_mod.PassedCitations(clone, to_sha).behind(
                 from_sha, labelled, files.reported_prs(old_progress))
             carriable = list(behind)
-    except (window.GitError, gh_mod.GhError, files.FormatError):
+    except (window.GitError, files.FormatError):
         return None
     return {"from_sha": from_sha, "to_sha": to_sha, "window": in_window, "carriable": carriable}
 

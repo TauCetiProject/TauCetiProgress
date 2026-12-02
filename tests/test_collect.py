@@ -213,6 +213,8 @@ def section_prs_for(prs, labelled=None, reported=(1, 3), first=False):
             "PDE", shas[3], shas[4], list(prs), "w", "Body.")
 
         def labels(area, repo=None):
+            if isinstance(labelled, Exception):
+                raise labelled
             if labelled is None:
                 raise AssertionError("labels read for a section entirely in its window")
             return {n: None for n in labelled}
@@ -239,6 +241,15 @@ def test_an_unlabelled_or_reported_pr_is_not_carriable():
     assert section_prs_for([4, 2], labelled=[2, 4], reported=(1, 2, 3))[1]["carriable"] == []
     # A numbered subject was always visible, so its PR is never carried.
     assert section_prs_for([4, 3], labelled=[3, 4], reported=(1,))[1]["carriable"] == []
+
+
+def test_a_failed_label_read_is_a_crash_not_a_refusal():
+    try:
+        section_prs_for([4, 2], labelled=collect.gh_mod.GhError("HTTP 502 Bad Gateway after retries"))
+    except collect.CollectError as exc:
+        assert "502" in str(exc), exc
+    else:
+        raise AssertionError("expected CollectError")
 
 
 def test_a_first_report_carries_nothing():
