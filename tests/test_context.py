@@ -149,6 +149,55 @@ def test_declaration_list_does_not_ground_export_claims():
     assert "is or is not exported by a facade unless this context states it" in text
 
 
+def export_facts(exports, **counts):
+    plan, fact_data, prs = make()
+    fact_data["exports"] = exports
+    fact_data["counts"].update(counts)
+    return context.render(plan, fact_data, prs)
+
+
+def gained(module, at_end=True, **extra):
+    return {"module": module, "file": module.replace(".", "/") + ".lean", "at_end": at_end,
+            "more_declarations": 0, "declarations": [], **extra}
+
+
+def test_facade_exports_are_listed_as_ground_truth():
+    text = export_facts([
+        {"module": "TauCeti.F", "file": "TauCeti/F.lean", "pr": 3247, "carried": False,
+         "gained": [gained("TauCeti.A", more_declarations=2,
+                           declarations=[{"name": "TauCeti.alpha", "url": "https://docs.example/A.html#a"}])],
+         "lost": [{"module": "TauCeti.Old", "file": "TauCeti/Old.lean", "at_end": True}]},
+        {"module": "TauCeti.H", "file": "TauCeti/H.lean", "pr": "forgejo:https://forge.example/t/M@7#31",
+         "carried": True, "gained": [gained("TauCeti.A", listed_above=True), gained("TauCeti.Z", at_end=False)],
+         "lost": []},
+    ], facades_inspected=2)
+    section = text.split("## Facade re-exports")[1].split("## Pull request descriptions")[0]
+    assert "`TauCeti.F` (TauCeti/F.lean, TauCeti#3247)" in section, section
+    assert "now re-exports:" in section and "`TauCeti.alpha` <https://docs.example/A.html#a>, and 2 more" in section
+    assert "no longer re-exports:" in section and "`TauCeti.Old`" in section
+    assert "landed before this window" in section and "declarations listed above" in section
+    assert "`TauCeti.Z` [undone by the window end]" in section, section
+    assert text.index("## Facade re-exports") < text.index("## Pull request descriptions")
+
+
+def test_no_change_is_claimed_only_for_inspected_facades():
+    plan, fact_data, prs = make()
+    assert "## Facade re-exports" not in context.render(plan, fact_data, prs)
+    text = " ".join(export_facts([], facades_inspected=2).split())
+    assert "The inspected files include 2 facade module(s); none of their changes" in text, text
+    assert "say nothing about facades not listed" in text
+    assert "did not change" not in text
+    text = export_facts([], facades_inspected=0)
+    assert "No facade module was found among the inspected files." in text
+    assert "No pull request" not in text
+
+
+def test_a_truncated_export_list_says_so():
+    text = export_facts([], truncated_export_entries=11940, truncated_export_modules=940,
+                        truncated_export_declarations=1080)
+    assert "omits 11940 entries, 940 module(s) and 1080 declaration name(s)" in text, text
+
+
 def test_long_body_is_capped():
     plan, fact_data, prs = make(n_prs=1)
     prs[0]["body"] = "x" * (context.MAX_BODY_CHARS * 3)

@@ -60,6 +60,54 @@ def _cites(repository, number, content):
     return (repository.repository.key, repository.native_id) == (citation.repository.key, citation.native_id)
 
 
+def _exports_section(exports, counts):
+    """The facade re-export changes, or nothing for facts collected before they were recorded."""
+    if exports is None:
+        return []
+    inspected = counts.get("facades_inspected", 0)
+    lines = [
+        "",
+        "## Facade re-exports that changed (ground truth, from import headers)",
+        "",
+        "A facade here is a module that a pull request in this window changed directly and that",
+        "defines no declaration of its own. Each entry compares the modules that facade reaches",
+        "through chains of `public import` just before and just after that pull request's own",
+        "commit; a plain `import` re-exports nothing. Declarations named under a module are the ones",
+        "it has at the window end, named only while the facade still reaches it there. A module",
+        "marked [undone by the window end] was changed back later.",
+        "",
+        "Only facades changed directly were inspected. A facade that changed only through a module",
+        "it imports, or that was deleted, is not covered, so say nothing about facades not listed.",
+        "",
+    ]
+    if not exports:
+        return lines + [f"- The inspected files include {inspected} facade module(s); none of their "
+                        "changes altered what they re-export." if inspected else
+                        "- No facade module was found among the inspected files."]
+
+    def modules(rows):
+        out = []
+        for row in rows:
+            undone = " [undone by the window end]" if not row["at_end"] else ""
+            names = ", ".join(f"`{d['name']}` <{d['url']}>" if d.get("url") else f"`{d['name']}`"
+                              for d in row.get("declarations", ()))
+            more = f", and {row['more_declarations']} more" if row.get("more_declarations") else ""
+            detail = (": declarations listed above" if row.get("listed_above")
+                      else f": {names}{more}" if names else "")
+            out.append(f"    - `{row['module']}`{undone}{detail}")
+        return out
+
+    for entry in exports:
+        late = ", landed before this window" if entry.get("carried") else ""
+        lines.append(f"- `{entry['module']}` ({entry['file']}, "
+                     f"{files.pr_reference(entry['pr'], PROJECT_NAME)}{late})")
+        if entry["gained"]:
+            lines += ["  - now re-exports:"] + modules(entry["gained"])
+        if entry["lost"]:
+            lines += ["  - no longer re-exports:"] + modules(entry["lost"])
+    return lines
+
+
 def render(plan, fact_data, pr_details, max_declarations=MAX_DECLARATIONS, max_bodies=MAX_BODIES):
     """The context block for one window, as text.
 
@@ -150,6 +198,15 @@ def render(plan, fact_data, pr_details, max_declarations=MAX_DECLARATIONS, max_b
             f"added more than {facts_mod.MAX_DECLS_PER_PR}."
         )
 
+    export_entries = counts.get("truncated_export_entries") or 0
+    export_modules = counts.get("truncated_export_modules") or 0
+    export_names = counts.get("truncated_export_declarations") or 0
+    if export_entries or export_modules or export_names:
+        notes.append(
+            f"The facade re-export list omits {export_entries} entries, {export_modules} module(s) "
+            f"and {export_names} declaration name(s) to bound this context. Do not imply it is complete."
+        )
+
     with_bodies = pr_details[:max_bodies]
     without = pr_details[max_bodies:]
     if without:
@@ -178,6 +235,7 @@ def render(plan, fact_data, pr_details, max_declarations=MAX_DECLARATIONS, max_b
         "request that only adds `public import A` to a facade module makes A's declarations",
         "reachable through that facade without adding anything here. Do not say a declaration is",
         "or is not exported by a facade unless this context states it; a description is not evidence.",
+        "The facade section below is the only such statement it makes.",
         "",
         "Names, kinds and URLs here are the published documentation's own, not anything inferred",
         "from the source. Each entry ends with its documentation URL in angle brackets: use it",
@@ -191,6 +249,8 @@ def render(plan, fact_data, pr_details, max_declarations=MAX_DECLARATIONS, max_b
         url = f" <{d['url']}>" if d.get("url") else ""
         state = "" if d.get("new") else " [revised, not new]"
         body.append(f"- `{d['name']}` ({d['kind']}, {files.pr_reference(d['pr'], PROJECT_NAME)}, {d['file']}){state}{doc}{url}")
+
+    body += _exports_section(fact_data.get("exports"), counts)
 
     body += [
         "",
