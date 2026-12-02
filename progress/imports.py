@@ -73,17 +73,47 @@ def parse_header(text):
             pos += 1
         if pos >= len(tokens):
             break
-        imports.append((tokens[pos].replace("«", "").replace("»", ""), public or not is_module))
+        imports.append((tokens[pos], public or not is_module))
         pos += 1
     return is_module, imports
 
 
+_COMPONENT_RE = re.compile(r"«([^»]+)»|([^.«»\s]+)")
+_PLAIN_RE = re.compile(r"[^\W\d][\w'!?]*")
+
+
+def module_components(module):
+    """The name components of a Lean module name such as `A.«B.C».D` (`["A", "B.C", "D"]`).
+    Raises ValueError for anything that is not one."""
+    parts, pos = [], 0
+    while True:
+        m = _COMPONENT_RE.match(module, pos)
+        if not m:
+            raise ValueError(f"not a module name: {module!r}")
+        parts.append(m.group(1) if m.group(1) is not None else m.group(2))
+        pos = m.end()
+        if pos == len(module):
+            return parts
+        if module[pos] != ".":
+            raise ValueError(f"not a module name: {module!r}")
+        pos += 1
+
+
 def module_path(module, lean_suffix=".lean"):
-    return module.replace(".", "/") + lean_suffix
+    return "/".join(module_components(module)) + lean_suffix
 
 
 def path_module(path, lean_suffix=".lean"):
-    return path[: -len(lean_suffix)].replace("/", ".")
+    """The module name of a repository path, quoting a component only where Lean must."""
+    return ".".join(c if _PLAIN_RE.fullmatch(c) else f"«{c}»"
+                    for c in path[: -len(lean_suffix)].split("/"))
+
+
+def _path_or_none(module):
+    try:
+        return module_path(module)
+    except ValueError:  # not a name this reader follows; the header ends there for Lean too
+        return None
 
 
 class Headers:
@@ -117,7 +147,8 @@ class Headers:
             text = data[pos:pos + size].decode("utf-8", "replace")
             pos += size + 1
             _, imports = parse_header(text)
-            self._edges[path] = [module_path(m) for m, public in imports if public]
+            self._edges[path] = [_path_or_none(m) for m, public in imports if public]
+            self._edges[path] = [q for q in self._edges[path] if q]
 
     def exists(self, path):
         self._load([path])

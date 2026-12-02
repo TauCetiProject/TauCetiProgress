@@ -701,6 +701,88 @@ def test_an_ordinary_area_has_no_sub_roadmaps():
         (refs / "README.md").write_text("### Layer 0: a paper\n", encoding="utf-8")
         assert plan_against(code, roadmap, shas[2], {"Curves": [1, 2]})["sub_roadmaps"] == []
 
+
+def test_the_plan_carries_the_facades_the_roadmap_declares():
+    """`metadata.toml` may name the roadmap's facade modules; the plan carries them in order, once
+    each. An area without the key, or without the file, declares none."""
+    with tempfile.TemporaryDirectory() as code, tempfile.TemporaryDirectory() as roadmap:
+        shas = make_repo(code, ["init", "a (#1)", "b (#2)"])
+        make_roadmap(roadmap, {"Curves": None})
+        meta = pathlib.Path(roadmap) / "TauCetiRoadmap" / "Curves" / "metadata.toml"
+        assert plan_against(code, roadmap, shas[2], {"Curves": [1, 2]})["facades"] == []
+        meta.write_text('topic = "math.AG"\n', encoding="utf-8")
+        assert plan_against(code, roadmap, shas[2], {"Curves": [1, 2]})["facades"] == []
+        meta.write_text('topic = "math.AG"\nfacades = ["TauCeti.Curves", "TauCeti.«Weird».X", '
+                        '"TauCeti.Curves"]\n', encoding="utf-8")
+        got = plan_against(code, roadmap, shas[2], {"Curves": [1, 2]})
+        assert got["facades"] == ["TauCeti.Curves", "TauCeti.«Weird».X"], got["facades"]
+
+
+def test_a_malformed_facade_declaration_is_dropped_not_fatal():
+    with tempfile.TemporaryDirectory() as roadmap:
+        base = pathlib.Path(roadmap) / "Area"
+        base.mkdir()
+        meta = base / "metadata.toml"
+        meta.write_text('facades = ["TauCeti.Ok", "TauCeti..Bad", "has space", 3]\n', encoding="utf-8")
+        assert plan.read_area_facades(roadmap, "Area") == ["TauCeti.Ok"]
+        meta.write_text('facades = "TauCeti.NotAList"\n', encoding="utf-8")
+        assert plan.read_area_facades(roadmap, "Area") == []
+        meta.write_text('facades = [\n', encoding="utf-8")
+        assert plan.read_area_facades(roadmap, "Area") == []
+
+
+def test_a_metadata_warning_leaves_the_plan_json_on_stdout_parseable():
+    """`plan` without `--out` prints the plan as JSON; diagnostics about a dropped facade, or about a
+    Python without `tomllib`, go to stderr."""
+    import contextlib
+    import io
+    import json
+    from progress import cli, gh as gh_mod
+    with tempfile.TemporaryDirectory() as code, tempfile.TemporaryDirectory() as roadmap:
+        shas = make_repo(code, ["init", "a (#1)", "b (#2)"])
+        make_roadmap(roadmap, {"Curves": None})
+        (pathlib.Path(roadmap) / "TauCetiRoadmap" / "Curves" / "metadata.toml").write_text(
+            'topic = "math.AG"\nfacades = ["TauCeti.Curves", 3]\n', encoding="utf-8")
+        saved = gh_mod.recent_roadmap_commits, gh_mod.open_progress_prs
+        gh_mod.recent_roadmap_commits = lambda **_: [{"commit": {"committedDate": "2026-01-01T00:00:00Z"},
+                                                      "messageHeadline": "progress: X (2026-01-01)"}]
+        gh_mod.open_progress_prs = lambda **_: []
+        try:
+            for no_tomllib in (False, True):
+                out, err = io.StringIO(), io.StringIO()
+                hidden = {"tomllib": None} if no_tomllib else {}
+                orig = {k: sys.modules.get(k) for k in hidden}
+                sys.modules.update(hidden)
+                try:
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        from progress import docs as docs_mod, plan as plan_mod
+                        from types import SimpleNamespace
+                        o_docs, o_labels, o_login = docs_mod.discover, gh_mod.closed_prs_for_areas, plan_mod._own_login
+                        docs_mod.discover = lambda: SimpleNamespace(
+                            source_commit=lambda: shas[2], generation=f"pages/{shas[2]}",
+                            require_coverage=lambda paths: None, pin=lambda: {"source_commit": shas[2]})
+                        gh_mod.closed_prs_for_areas = lambda areas, **_: {a: {1: None, 2: None} for a in areas}
+                        plan_mod._own_login = lambda: "test-user"
+                        try:
+                            code_ = cli.main(["plan", "--roadmap-dir", roadmap, "--code-dir", code,
+                                              "--ref", "main", "--min-prs", "1"])
+                        finally:
+                            docs_mod.discover, gh_mod.closed_prs_for_areas = o_docs, o_labels
+                            plan_mod._own_login = o_login
+                finally:
+                    for k, v in orig.items():
+                        if v is None:
+                            sys.modules.pop(k, None)
+                        else:
+                            sys.modules[k] = v
+                assert code_ == 0, err.getvalue()
+                got = json.loads(out.getvalue())
+                assert got["facades"] == ([] if no_tomllib else ["TauCeti.Curves"]), got["facades"]
+                assert ("tomllib" if no_tomllib else "3 is not a module name") in err.getvalue(), err.getvalue()
+        finally:
+            gh_mod.recent_roadmap_commits, gh_mod.open_progress_prs = saved
+
+
 for _name, _fn in sorted(globals().items()):
     if _name.startswith("test_") and callable(_fn):
         check(_name, _fn)

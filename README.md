@@ -126,6 +126,20 @@ every import does. An import-only pull request therefore reaches a report throug
 rather than being refused as a window with no declarations. A facade that changed only through a
 module it imports is not inspected, and the context says so rather than claiming it did not change.
 
+A roadmap can also name its facades, the modules a reader imports to get its results, in its
+`metadata.toml`:
+
+```toml
+topic = "math.PR"
+facades = ["TauCeti.Probability.DeFinetti"]
+```
+
+For each one the facts record, at the window end, whether it exists and which repository modules it
+reaches through `public import` chains, and the context says which of the window's declarations it
+exports and which no facade exports. That is a statement about the roadmap as it stands, not only
+about what the window changed. A roadmap that names no facades gets no such section, and the writer
+is told to make no claim about export.
+
 PR numbers come from the squash-merge commit
 subjects in that range and are attributed by their `roadmap/<Area>` label. Label queries include all
 closed PRs: bors squash merges close PRs without setting GitHub's merged flag, while native merges

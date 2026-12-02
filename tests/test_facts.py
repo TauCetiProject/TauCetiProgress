@@ -544,6 +544,94 @@ def test_cli_facts_passes_the_plan_s_carried_commits():
         assert names == {"TauCeti.alpha", "TauCeti.beta"}, sorted(names)
 
 
+def declared_repo(tmp):
+    """#101 adds `alpha` in A, a facade F publicly importing A and a module G importing it plainly;
+    #102 adds `beta` to A. Returns (root, end)."""
+    subprocess.run(["git", "init", "-q", "-b", "main", tmp], check=True, capture_output=True)
+    root = commit(tmp, "init", {"README.md": "x"})
+    commit(tmp, "feat: alpha (#101)", {
+        "TauCeti/A.lean": ALPHA, "TauCeti/F.lean": HEADER + "public import TauCeti.A\n",
+        "TauCeti/G.lean": HEADER + "import TauCeti.A\n"})
+    end = commit(tmp, "feat: beta (#102)", {"TauCeti/A.lean": ALPHA_AND_BETA})
+    return root, end
+
+
+def declared_docs(sha):
+    return docs_for(sha, extra={"TauCeti/F.lean": {}, "TauCeti/G.lean": {}})
+
+
+def test_declared_facades_report_what_they_reach_at_the_window_end():
+    with tempfile.TemporaryDirectory() as tmp:
+        root, end = declared_repo(tmp)
+        got = facts.collect(tmp, root, end, docs=declared_docs(end),
+                            facades=["TauCeti.F", "TauCeti.G", "TauCeti.Missing"])
+        by = {row["module"]: row for row in got["facades"]}
+        assert by["TauCeti.F"]["exists"] and by["TauCeti.F"]["modules"] == ["TauCeti.A"], by
+        assert by["TauCeti.F"]["exposes"] == ["TauCeti.alpha", "TauCeti.beta"], by["TauCeti.F"]
+        assert by["TauCeti.G"]["modules"] == [] and by["TauCeti.G"]["exposes"] == [], by["TauCeti.G"]
+        assert by["TauCeti.Missing"] == {"module": "TauCeti.Missing", "file": "TauCeti/Missing.lean",
+                                         "exists": False, "modules": [], "more_modules": 0, "exposes": []}
+        assert [row["module"] for row in got["facades"]] == ["TauCeti.F", "TauCeti.G", "TauCeti.Missing"]
+
+
+def test_a_facade_exposes_its_own_declarations_and_caps_its_module_list():
+    with tempfile.TemporaryDirectory() as tmp:
+        root, end = declared_repo(tmp)
+        saved = facts.MAX_FACADE_MODULES
+        facts.MAX_FACADE_MODULES = 0
+        try:
+            got = facts.collect(tmp, root, end, docs=declared_docs(end), facades=["TauCeti.A", "TauCeti.F"])
+        finally:
+            facts.MAX_FACADE_MODULES = saved
+        own, through = got["facades"]
+        assert own["exposes"] == ["TauCeti.alpha", "TauCeti.beta"] and own["modules"] == [], own
+        assert through["modules"] == [] and through["more_modules"] == 1, through
+
+
+def test_a_facade_lists_its_own_submodules_before_shared_ones():
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run(["git", "init", "-q", "-b", "main", tmp], check=True, capture_output=True)
+        root = commit(tmp, "init", {"README.md": "x"})
+        end = commit(tmp, "feat: alpha (#101)", {
+            "TauCeti/A.lean": ALPHA, "TauCeti/Z/Sub.lean": HEADER,
+            "TauCeti/Z.lean": HEADER + "public import TauCeti.A\npublic import TauCeti.Z.Sub\n"})
+        docs = docs_for(end, with_beta=False, extra={"TauCeti/Z.lean": {}, "TauCeti/Z/Sub.lean": {}})
+        row, = facts.collect(tmp, root, end, docs=docs, facades=["TauCeti.Z"])["facades"]
+        assert row["modules"] == ["TauCeti.Z.Sub", "TauCeti.A"], row
+
+
+def test_a_quoted_facade_name_from_metadata_finds_its_file():
+    """`TauCeti.«A b».C` lives at `TauCeti/A b/C.lean`; read from metadata, it is found, it exports
+    the window's declaration, and it reaches a quoted module it imports by that spelling."""
+    from progress import plan as plan_mod
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as roadmap:
+        subprocess.run(["git", "init", "-q", "-b", "main", tmp], check=True, capture_output=True)
+        root = commit(tmp, "init", {"README.md": "x"})
+        end = commit(tmp, "feat: alpha (#101)", {
+            "TauCeti/A.lean": ALPHA, "TauCeti/A b/C.lean": HEADER + "public import TauCeti.«D.E»\n",
+            "TauCeti/D.E.lean": HEADER + "public import TauCeti.A\n"})
+        (pathlib.Path(roadmap) / "Area").mkdir()
+        (pathlib.Path(roadmap) / "Area" / "metadata.toml").write_text(
+            'facades = ["TauCeti.«A b».C"]\n', encoding="utf-8")
+        declared = plan_mod.read_area_facades(roadmap, "Area")
+        docs = docs_for(end, with_beta=False,
+                        extra={"TauCeti/A b/C.lean": {}, "TauCeti/D.E.lean": {}})
+        row, = facts.collect(tmp, root, end, docs=docs, facades=declared)["facades"]
+        assert row["exists"] and row["file"] == "TauCeti/A b/C.lean", row
+        assert row["modules"] == ["TauCeti.A", "TauCeti.«D.E»"], row
+        assert row["exposes"] == ["TauCeti.alpha"], row
+
+
+def test_a_plan_without_facades_records_none_and_a_bad_list_is_refused():
+    with tempfile.TemporaryDirectory() as tmp:
+        root, end = declared_repo(tmp)
+        assert "facades" not in facts.collect(tmp, root, end, docs=declared_docs(end))
+        assert facts.collect(tmp, root, end, docs=declared_docs(end), facades=[])["facades"] == []
+        for bad in ("TauCeti.F", ["TauCeti..F"], [3]):
+            refused(ReplanRequired, lambda: facts.collect(tmp, root, end, docs=declared_docs(end),
+                                                          facades=bad), "roadmap facades")
+
+
 def test_cli_facts_reports_a_refusal_as_an_error():
     """A refusal has to stop the round before a model is started: exit 1 with the reason, and no
     facts file left for anything to read."""

@@ -40,6 +40,8 @@ MAX_DOC_CHARS = 400
 MAX_EXPORTED_DECLS = 20
 MAX_EXPORT_MODULES = 60
 MAX_EXPORT_DECLS = 120
+# Repository modules named under each roadmap facade at the window end.
+MAX_FACADE_MODULES = 60
 
 # Each module costs a git blame, so a window touching an enormous number of modules is capped rather
 # than left to run away. The cap is reported when it bites.
@@ -172,6 +174,29 @@ def _within_budget(rows):
     return kept_rows, len(rows) - len(kept_rows), dropped_modules, dropped_names
 
 
+def roadmap_facades(repo_dir, sha, facades, declarations):
+    """The roadmap's declared facades at `sha`: whether each exists, the repository modules it
+    reaches through `public import` chains, and which of `declarations` (the window's) it exposes."""
+    headers = imports.Headers(repo_dir, sha)
+    rows = []
+    for module in facades:
+        path = imports.module_path(module)
+        if not headers.exists(path):
+            rows.append({"module": module, "file": path, "exists": False,
+                         "modules": [], "more_modules": 0, "exposes": []})
+            continue
+        reach = headers.closure(path) | {path}
+        # The facade's own subtree first, so the cap drops shared infrastructure before its results.
+        subtree = path[: -len(".lean")] + "/"
+        modules = [imports.path_module(p) for p in sorted(reach - {path},
+                                                          key=lambda p: (not p.startswith(subtree), p))]
+        rows.append({"module": module, "file": path, "exists": True,
+                     "modules": modules[:MAX_FACADE_MODULES],
+                     "more_modules": max(0, len(modules) - MAX_FACADE_MODULES),
+                     "exposes": [d["name"] for d in declarations if d["file"] in reach]})
+    return rows
+
+
 def blame_commits(repo_dir, sha, path):
     """`{line_number: commit}` for a file at a commit.
 
@@ -229,14 +254,15 @@ def required_modules(repo_dir, from_sha, to_sha, numbers, touched=None, carried=
 
 @window.history_round
 def collect(repo_dir, from_sha, to_sha, pr_numbers=None, docs=None, documentation=None, bundle_path=None,
-            source_record=_UNSET_SOURCE, carried=None):
+            source_record=_UNSET_SOURCE, carried=None, facades=None):
     """The factual spine of a window.
 
     `to_sha` is the documented window end chosen by the plan, and `documentation` the plan's pin of
     the facts bundle that describes it (`docs` supplies a reader directly instead). Accepting any
     other build would advance the report's cursor past pull requests whose declarations were never
     inspected. `carried` is the plan's `{sha: number}` for pull requests that landed before the
-    window; their commits are attributed like the window's own.
+    window; their commits are attributed like the window's own. `facades` is the plan's list of the
+    roadmap's declared facade modules, or None for a plan made before roadmaps could declare them.
     """
     from .docs import ArtifactError, Docs, ReplanRequired
 
@@ -247,6 +273,14 @@ def collect(repo_dir, from_sha, to_sha, pr_numbers=None, docs=None, documentatio
             history = history_options_from_record(source_record)
         except (ValueError, TypeError):
             raise ReplanRequired("invalid saved source repository binding; replan") from None
+    if facades is not None:
+        try:
+            if not isinstance(facades, list) or not all(isinstance(m, str) for m in facades):
+                raise ValueError
+            for module in facades:
+                imports.module_components(module)
+        except ValueError:
+            raise ReplanRequired("invalid saved roadmap facades; replan the window") from None
     if documentation is None and docs is None:
         raise ReplanRequired("the plan pins no documentation facts; replan the window")
     if documentation is not None and not isinstance(documentation, dict):
@@ -349,6 +383,7 @@ def collect(repo_dir, from_sha, to_sha, pr_numbers=None, docs=None, documentatio
     try:
         exports, dropped_export_entries, dropped_export_modules, dropped_export_names = facade_exports(
             repo_dir, docs_sha, import_only, pr_of_commit, touched_by_commit, docs, carried_numbers)
+        declared = None if facades is None else roadmap_facades(repo_dir, docs_sha, facades, ordered)
     except window.GitError as exc:
         raise ArtifactError(f"cannot read import headers: {exc}") from exc
 
@@ -373,6 +408,7 @@ def collect(repo_dir, from_sha, to_sha, pr_numbers=None, docs=None, documentatio
         "declarations": ordered,
         "files": files,
         "exports": exports,
+        **({} if declared is None else {"facades": declared}),
         "counts": {
             "prs": len(prs),
             "declarations": len(ordered),

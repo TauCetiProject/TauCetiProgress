@@ -108,6 +108,44 @@ def _exports_section(exports, counts):
     return lines
 
 
+def _facades_section(rows, shown):
+    """The roadmap's declared facades at the window end, or nothing when it declares none.
+
+    `shown` is the names in the declaration list above: only those are named here, so every
+    declaration this section mentions can be looked up in the context."""
+    if not rows:
+        return []
+    lines = [
+        "",
+        "## The roadmap's facades at the window end (ground truth, from import headers)",
+        "",
+        "The roadmap's `metadata.toml` names these modules as its facades: the modules a reader",
+        "imports to get its results. Each is read at the window end, following chains of `public",
+        "import`; a plain `import` re-exports nothing. A declaration is exported by a facade exactly",
+        "when it is defined in the facade or in a module listed under it. A list ending \"and N more\"",
+        "is cut short, so a module missing from it may still be reached.",
+        "",
+    ]
+    exposed = set()
+    for row in rows:
+        if not row["exists"]:
+            lines.append(f"- `{row['module']}` ({row['file']}) does not exist at the window end.")
+            continue
+        mods = ", ".join(f"`{m}`" for m in row["modules"])
+        more = f", and {row['more_modules']} more" if row["more_modules"] else ""
+        lines.append(f"- `{row['module']}` ({row['file']}) reaches "
+                     + (f"{mods}{more}." if mods else "no other module of this repository."))
+        names = [n for n in row["exposes"] if n in shown]
+        exposed.update(names)
+        lines.append("  - of the declarations listed above, it exports "
+                     + (", ".join(f"`{n}`" for n in names) if names else "none") + ".")
+    rest = [n for n in shown if n not in exposed]
+    if rest and any(row["exists"] for row in rows):
+        lines.append("- Declarations listed above that no facade exports: "
+                     + ", ".join(f"`{n}`" for n in rest) + ".")
+    return lines
+
+
 def render(plan, fact_data, pr_details, max_declarations=MAX_DECLARATIONS, max_bodies=MAX_BODIES):
     """The context block for one window, as text.
 
@@ -235,7 +273,7 @@ def render(plan, fact_data, pr_details, max_declarations=MAX_DECLARATIONS, max_b
         "request that only adds `public import A` to a facade module makes A's declarations",
         "reachable through that facade without adding anything here. Do not say a declaration is",
         "or is not exported by a facade unless this context states it; a description is not evidence.",
-        "The facade section below is the only such statement it makes.",
+        "The facade sections below are the only such statements it makes.",
         "",
         "Names, kinds and URLs here are the published documentation's own, not anything inferred",
         "from the source. Each entry ends with its documentation URL in angle brackets: use it",
@@ -251,6 +289,7 @@ def render(plan, fact_data, pr_details, max_declarations=MAX_DECLARATIONS, max_b
         body.append(f"- `{d['name']}` ({d['kind']}, {files.pr_reference(d['pr'], PROJECT_NAME)}, {d['file']}){state}{doc}{url}")
 
     body += _exports_section(fact_data.get("exports"), counts)
+    body += _facades_section(fact_data.get("facades"), [d["name"] for d in shown])
 
     body += [
         "",
