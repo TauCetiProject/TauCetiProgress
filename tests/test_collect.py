@@ -181,6 +181,94 @@ def test_gh_failure_fails_closed():
     raise AssertionError("expected SystemExit")
 
 
+# ----- where a section's pull requests landed (#58) -----------------------------------------------
+
+
+def citation_history(tmp):
+    """init, #1, #2 cited by Source-PR alone, #3, #4. Returns the five SHAs, oldest first."""
+    import os
+    subprocess.run(["git", "init", "-q", "-b", "main", tmp], check=True, capture_output=True)
+    env = {**os.environ, "GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@e",
+           "GIT_COMMITTER_NAME": "T", "GIT_COMMITTER_EMAIL": "t@e"}
+    shas = []
+    for message in ("init", "feat: a (#1)", "feat: queue landed\n\nSource-PR: TauCetiProject/TauCeti#2\n",
+                    "feat: b (#3)", "feat: c (#4)"):
+        subprocess.run(["git", "-C", tmp, "commit", "-q", "--allow-empty", "-F", "-"],
+                       input=message, text=True, check=True, capture_output=True, env=env)
+        shas.append(subprocess.run(["git", "-C", tmp, "rev-parse", "HEAD"], text=True, check=True,
+                                   capture_output=True).stdout.strip())
+    return shas
+
+
+def section_prs_for(prs, labelled=None, reported=(1, 3), first=False):
+    """`resolve_section_prs` for a new section `shas[3]..shas[4]` listing `prs`, after an old one
+    `shas[0]..shas[3]` listing `reported`. `labelled=None` makes a label read fail the test."""
+    import tempfile
+    from progress import files
+    with tempfile.TemporaryDirectory() as tmp:
+        shas = citation_history(tmp)
+        old = None if first else files.new_progress_file("PDE") + files.render_section(
+            "PDE", shas[0], shas[3], list(reported), "w", "Body.")
+        new = (old or files.new_progress_file("PDE")) + files.render_section(
+            "PDE", shas[3], shas[4], list(prs), "w", "Body.")
+
+        def labels(area, repo=None):
+            if isinstance(labelled, Exception):
+                raise labelled
+            if labelled is None:
+                raise AssertionError("labels read for a section entirely in its window")
+            return {n: None for n in labelled}
+        orig = collect.gh_mod.closed_prs_for_area
+        collect.gh_mod.closed_prs_for_area = labels
+        try:
+            return shas, collect.resolve_section_prs(tmp, "PDE", new, old)
+        finally:
+            collect.gh_mod.closed_prs_for_area = orig
+
+
+def test_section_prs_in_the_window_need_no_labels():
+    shas, got = section_prs_for([4])
+    assert got == {"from_sha": shas[3], "to_sha": shas[4], "window": [4], "carriable": []}, got
+
+
+def test_a_labelled_citation_only_pr_behind_the_cursor_is_carriable():
+    _, got = section_prs_for([4, 2], labelled=[2, 4])
+    assert got["carriable"] == [2], got
+
+
+def test_an_unlabelled_or_reported_pr_is_not_carriable():
+    assert section_prs_for([4, 2], labelled=[4])[1]["carriable"] == []
+    assert section_prs_for([4, 2], labelled=[2, 4], reported=(1, 2, 3))[1]["carriable"] == []
+    # A numbered subject was always visible, so its PR is never carried.
+    assert section_prs_for([4, 3], labelled=[3, 4], reported=(1,))[1]["carriable"] == []
+
+
+def test_a_failed_label_read_is_a_crash_not_a_refusal():
+    try:
+        section_prs_for([4, 2], labelled=collect.gh_mod.GhError("HTTP 502 Bad Gateway after retries"))
+    except collect.CollectError as exc:
+        assert "502" in str(exc), exc
+    else:
+        raise AssertionError("expected CollectError")
+
+
+def test_a_first_report_carries_nothing():
+    assert section_prs_for([4, 2], labelled=[2, 4], first=True)[1]["carriable"] == []
+
+
+def test_a_window_off_the_history_is_unresolved():
+    import tempfile
+    from progress import files
+    with tempfile.TemporaryDirectory() as tmp:
+        shas = citation_history(tmp)
+        backwards = files.new_progress_file("PDE") + files.render_section(
+            "PDE", shas[4], shas[3], [4], "w", "Body.")
+        assert collect.resolve_section_prs(tmp, "PDE", backwards, None) is None
+        unknown = files.new_progress_file("PDE") + files.render_section(
+            "PDE", shas[3], "e" * 40, [4], "w", "Body.")
+        assert collect.resolve_section_prs(tmp, "PDE", unknown, None) is None
+
+
 for _name, _fn in sorted(globals().items()):
     if _name.startswith("test_") and callable(_fn):
         check(_name, _fn)

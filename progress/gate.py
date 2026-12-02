@@ -297,6 +297,30 @@ def check_window(code_window, section):
     return True
 
 
+def check_section_prs(section_prs, section):
+    """Every PR the section lists landed in its window, or is carried from behind its cursor.
+
+    The planner takes `prs` from the window, plus the one exception it allows: a labelled PR an
+    earlier subject-only reader passed and no section lists (#58). Without this check `prs` was free,
+    so a report could claim work it does not cover, and that claim also stops the PR being carried
+    later.
+    """
+    if not section_prs:
+        _refuse("the section's pull requests could not be checked against TauCeti history")
+    if (section_prs.get("from_sha"), section_prs.get("to_sha")) != (section["from_sha"], section["to_sha"]):
+        _refuse("the pull requests were checked against a different window from the section's")
+    allowed = set(section_prs.get("window") or ()) | set(section_prs.get("carriable") or ())
+    stray = [n for n in section["prs"] if n not in allowed]
+    if stray:
+        shown = ", ".join(f"#{n}" if isinstance(n, int) else n for n in stray[:10])
+        more = f" and {len(stray) - 10} more" if len(stray) > 10 else ""
+        _refuse(
+            f"{len(stray)} listed pull request(s) did not land in {section['from_sha'][:7]}.."
+            f"{section['to_sha'][:7]} and cannot be carried from behind it: {shown}{more}"
+        )
+    return True
+
+
 def check_area_exists(area_exists, parent, area):
     """The report must be for a roadmap that already exists.
 
@@ -373,7 +397,7 @@ def decide(pr, changed_files, tree_entries, old_status, new_status_bytes, old_pr
            current_main_cursor=None, main_sha="",
            old_paths=None, code_window=None, last_report_at=None, now=None,
            area_exists=None, expected_bootstrap_from_sha=None,
-           history_migration_sha256=None, history_migration_empty=True):
+           history_migration_sha256=None, history_migration_empty=True, section_prs=None):
     """Run the whole gate. Returns `{"area", "parent", "head_sha", "main_sha", "section", "blobs"}`
     or raises `Refused`.
 
@@ -435,6 +459,7 @@ def decide(pr, changed_files, tree_entries, old_status, new_status_bytes, old_pr
         expect_from_sha=current_main_cursor,
     )
     check_window(code_window, section)
+    check_section_prs(section_prs, section)
     check_rate(last_report_at, now, area)
 
     # The branch name encodes the window it reports, and `apply` derives it from the same plan that
@@ -501,6 +526,7 @@ def main(argv=None):
             # `.get`, but the gate refuses when it is absent: a bundle from an older collector must
             # not silently skip the window check.
             code_window=data.get("code_window"),
+            section_prs=data.get("section_prs"),
             area_exists=data.get("area_exists"),
             expected_bootstrap_from_sha=data.get("expected_bootstrap_from_sha"),
             last_report_at=data.get("last_report_at"),
