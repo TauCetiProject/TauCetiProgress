@@ -482,8 +482,6 @@ class NativePlanning(unittest.TestCase):
         ):
             with self.assertRaisesRegex(apply.ApplyError, "qualified source publisher"):
                 apply.run(native_plan, "paid-status", "paid-section", self.root)
-            with self.assertRaisesRegex(apply.ApplyError, "qualified source publisher"):
-                apply.sweep(native_plan, "unused", "unused")
             self.assertEqual(
                 cli.main(
                     [

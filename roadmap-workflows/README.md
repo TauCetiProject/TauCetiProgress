@@ -78,7 +78,7 @@ pull request body so a mismatch is diagnosable after the fact.
 them. Each is collected and judged on its own, and a refusal or a crash on one does not hold back the
 rest. Either leaves a comment whose last line names the head it concerns (`progress-gate-refused-head`,
 `progress-gate-failed-head`), for a caller that offers open reports again on a schedule. Those allowed land as one commit, so `main` moves once whatever their number; of two for the
-same roadmap directory only the first lands, and the sweep closes the other. A commit of one report
+same roadmap directory only the first lands, and the `retire` job closes the other. A commit of one report
 has the message it always had.
 
 This matters to a repository with a merge queue, where every move of `main` outside the queue restarts

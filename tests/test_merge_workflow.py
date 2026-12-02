@@ -15,6 +15,8 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 WORKFLOW = (ROOT / ".github/workflows/merge.yml").read_text(encoding="utf-8").split("\n")
 
@@ -93,7 +95,18 @@ def history(sha):
 
 
 def blob(sha, path):
+    sha = s["main"] if sha == "main" else sha
     return s["trees"][s["commits"][sha]["tree"]].get(path)
+
+
+def pull(n):
+    """A pull request: open on `main` at the head `Repo.report` validated, unless the state says otherwise."""
+    found = {"number": int(n), "state": "open", "draft": False,
+             "head": {"sha": hashlib.sha1(f"head{n}".encode()).hexdigest(), "ref": "progress/x"},
+             "base": {"ref": "main", "repo": {"full_name": "TauCetiProject/TauCetiRoadmap"}}}
+    for key, value in s.get("pulls", {}).get(str(n), {}).items():
+        found[key] = dict(found[key], **value) if isinstance(value, dict) else value
+    return found
 
 
 if args[0] == "pr":
@@ -120,10 +133,22 @@ if url == "graphql":
     out({"data": {"repository": {"mergeQueue": {"entries": {
         "totalCount": q["total"], "nodes": [{"enqueuedAt": q["oldest"]}] if q["total"] else []}}}}})
 rest = path.split("/", 3)[3]
+if rest == "pulls":
+    out([[pull(n) for n in s.get("open", [])]])
+if rest.startswith("pulls/") and rest.endswith("/files"):
+    out([[{"filename": f} for f in s["files"][rest.split("/")[1]]]])
+if rest.startswith("pulls/"):
+    if s.get("pulls", {}).get(rest.split("/")[1]) == "unreadable":
+        fail("gh: Bad Gateway (HTTP 502)")
+    out(pull(rest.split("/")[1]))
 if rest.startswith("contents/"):
     found = blob(query["ref"], rest[len("contents/"):])
     if not found:
         fail("gh: Not Found (HTTP 404)")
+    if any("vnd.github.raw" in a for a in args):
+        save()
+        sys.stdout.write(s["texts"][found])
+        sys.exit(0)
     out({"sha": found})
 if rest == "commits" and "path" in query:
     for sha in history(query["sha"]):
@@ -257,6 +282,7 @@ class Repo:
         work = self.tmp / "work"
         shutil.rmtree(work, ignore_errors=True)
         work.mkdir()
+        (work / "validator").symlink_to(ROOT)
         output = work / "output"
         output.touch()
         proc = subprocess.run(
@@ -265,6 +291,7 @@ class Repo:
                  "GITHUB_OUTPUT": str(output), "REPO": "TauCetiProject/TauCetiRoadmap", "GH_TOKEN": "t",
                  "QUEUE_TOKEN": "q", "ROADMAP_DIR": "TauCetiRoadmap", "COMPLETED_DIR": "Completed",
                  "HOLD_WHILE_QUEUE_BUSY": "false", "QUEUE_STALE_SECONDS": "7200", "ONTO": "",
+                 "PROGRESS_VALIDATOR_PYTHON": sys.executable,
                  **{k: v if isinstance(v, str) else json.dumps(v) for k, v in env.items()}})
         self.state = json.loads((self.tmp / "state.json").read_text())
         outputs = dict(line.split("=", 1) for line in output.read_text().splitlines() if "=" in line)
@@ -469,6 +496,76 @@ def test_every_landed_pull_request_is_closed():
     landed = [{"pr": 21, "area": "Alpha"}, {"pr": 22, "area": "Beta"}]
     proc, _ = repo.run("Close the pull requests now their content has landed", LANDED=landed, COMMIT="f" * 40)
     assert proc.returncode == 0 and repo.state["prs"] == {"21": "CLOSED", "22": "CLOSED"}, proc.stdout + proc.stderr
+
+
+
+def test_a_pull_request_withdrawn_after_validation_is_left_out():
+    for change, says in (({"state": "closed"}, "is now 'closed "),
+                         ({"head": {"sha": "f" * 40}}, "f" * 40),
+                         ({"base": {"ref": "dev"}}, " dev false'"),
+                         ({"base": {"repo": {"full_name": "someone/TauCetiRoadmap"}}}, " someone/"),
+                         ({"draft": True}, " main true'"),
+                         ("unreadable", "could not re-read the pull request")):
+        repo = Repo()
+        repo.state["pulls"] = {"1": change}
+        proc, out = repo.land([repo.report(1, "Alpha"), repo.report(2, "Beta")])
+        assert out["landed"] == "true" and [r["pr"] for r in json.loads(out["reports"])] == [2], proc.stdout
+        assert "not landed::#1" in proc.stdout and says in proc.stdout, (change, proc.stdout)
+        assert "TauCetiRoadmap/Alpha/STATUS.md" not in repo.tip()[1]
+    # Alone, nothing moves `main`, and the run is still a clean one.
+    repo = Repo()
+    repo.state["pulls"] = {"1": {"state": "closed"}}
+    proc, out = repo.land([repo.report(1, "Alpha")])
+    assert proc.returncode == 0 and out["landed"] == "false" and repo.state["moves"] == 0, proc.stdout
+
+
+def test_only_reports_main_has_spent_are_retired():
+    from progress import files
+
+    A, B, C, D, E = (Repo.sha(x) for x in "ABCDE")
+
+    def log(*windows):
+        text = files.new_progress_file("Alpha")
+        for n, (start, end) in enumerate(windows, 1):
+            text += files.render_section("Alpha", start, end, [n], "a window", "Prose.")
+        return text
+
+    repo = Repo(areas=("Alpha", "Beta"))
+    s = repo.state
+    s["texts"] = {}
+
+    def commit(files_):
+        tree = dict(s["trees"][s["commits"][s["main"]]["tree"]])
+        for path, text in files_.items():
+            sha = Repo.sha(text)
+            s["texts"][sha] = text
+            tree[path] = sha
+        sha = Repo.sha(json.dumps(tree, sort_keys=True))
+        s["trees"]["t" + sha] = tree
+        s["commits"][sha] = {"tree": "t" + sha, "parents": [s["main"]], "message": "", "date": ""}
+        return sha
+
+    # `TauCetiRoadmap/Alpha` has a log; `Completed/Alpha` exists but has had no report yet.
+    s["main"] = commit({"Completed/Alpha/README.md": "# Alpha\n"})
+    landed = commit({"TauCetiRoadmap/Alpha/PROGRESS.md": log((A, B), (B, C))})
+    heads = {
+        31: ("TauCetiRoadmap/Alpha", (B, D), [(A, B), (B, D)]),     # lost the race to #30: spent
+        32: ("TauCetiRoadmap/Alpha", (C, E), [(A, B), (B, C), (C, E)]),  # at the cursor: live
+        33: ("Completed/Alpha", (B, C), [(B, C)]),                   # the sibling's first report: live
+        34: ("TauCetiRoadmap/Beta", (A, B), [(A, B)]),               # another area
+    }
+    s["pulls"], s["files"], s["open"] = {}, {}, [30, 31, 32, 33, 34]
+    for n, (d, (start, end), windows) in heads.items():
+        head = commit({f"{d}/PROGRESS.md": log(*windows), f"{d}/STATUS.md": f"status {n}"})
+        area = d.split("/")[1]
+        s["pulls"][str(n)] = {"head": {"sha": head, "ref": f"progress/{start[:7]}-{end[:7]}/{area}"}}
+        s["files"][str(n)] = [f"{d}/PROGRESS.md", f"{d}/STATUS.md"]
+    s["main"] = landed
+    proc, _ = repo.run("Close reports that can no longer land", LANDED=[{"pr": 30, "area": "Alpha"}], COMMIT=landed)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert repo.state["prs"] == {"31": "CLOSED"}, proc.stdout + proc.stderr
+    assert "#32: leaving it: it starts at the current cursor" in proc.stdout, proc.stdout
+    assert "#33: leaving it: main records no section" in proc.stdout, proc.stdout
 
 
 for _name, _fn in sorted(globals().items()):

@@ -470,7 +470,6 @@ class PagesFactsTests(unittest.TestCase):
             with patch.object(apply, "render_update", side_effect=AssertionError("must reuse prose")), \
                  patch.object(apply, "push_target", return_value=("fork", "tester")), \
                  patch.object(apply, "remote_branch_exists", return_value=True), \
-                 patch.object(apply, "sweep", return_value=0), \
                  patch.object(gh, "gh", return_value="https://github.com/org/roadmap/pull/1") as publish:
                 self.assertEqual(apply.run(p, status, section, self.roadmap), 0)
                 publish.assert_called_once()
