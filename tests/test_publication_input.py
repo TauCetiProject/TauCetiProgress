@@ -68,6 +68,34 @@ class PublicationInput(unittest.TestCase):
     def bytes(self):
         return [(self.repo / self.plan[key]).read_bytes() for key in ("status_path", "progress_path")]
 
+    def peer_report_on_newer_main(self, *, land_report=False):
+        """A peer on a newer canonical main pushes this window's report and exits before its PR.
+
+        Returns the peer's report SHA; this checkout's `origin/main` stays at the older commit.
+        """
+        canonical, peer = self.root / "canonical.git", self.root / "peer"
+        self.git("init", "--bare", "-q", str(canonical))
+        self.git("remote", "add", "origin", str(canonical))
+        self.git("push", "-q", "origin", "main")
+        subprocess.run(["git", "clone", "-q", "-b", "main", str(canonical), str(peer)], check=True, capture_output=True)
+
+        def peer_git(*args):
+            return subprocess.run(["git", *args], cwd=peer, check=True, capture_output=True, text=True).stdout.strip()
+
+        peer_git("config", "user.name", "Peer")
+        peer_git("config", "user.email", "peer@example.invalid")
+        (peer / "Other.md").write_text("An unrelated roadmap change\n")
+        peer_git("add", ".")
+        peer_git("commit", "-qm", "unrelated")
+        peer_git("push", "-q", "origin", "main")
+        with window.using_migration(self.a):
+            self.assertEqual(apply.run(self.planned(self.a), self.status, self.section, peer, dry_run=True), 0)
+        report = peer_git("rev-parse", "HEAD")
+        peer_git("push", "-q", str(self.remote), "HEAD:refs/heads/" + apply.branch_name(self.plan))
+        if land_report:
+            peer_git("push", "-q", "origin", "HEAD:refs/heads/main")
+        return report
+
     def test_same_input_reuses_exact_commit_without_reading_or_regenerating_prose(self):
         self.assertEqual(self.run_apply(self.a), 0)
         original = self.git("rev-parse", "HEAD")
@@ -153,6 +181,36 @@ class PublicationInput(unittest.TestCase):
         with patch.object(apply, "render_update", side_effect=AssertionError("regenerated paid report")):
             self.assertEqual(self.run_apply(self.a, plan=reordered, missing_prose=True), 0)
         self.assertEqual(self.git("rev-parse", "HEAD"), original)
+
+    def test_changed_carried_commits_are_not_reused_under_the_same_prs(self):
+        self.assertEqual(publication_input.digest({**self.planned(self.a), "carried": []}),
+                         publication_input.digest(self.planned(self.a)))
+        self.assertEqual(self.run_apply(self.a), 0)
+        original = self.git("rev-parse", "HEAD")
+        carried = self.planned(self.a)
+        carried["carried"] = [{"number": 7, "sha": "e" * 40, "landed": "2026-01-01T00:00:00Z"}]
+        self.assertEqual(self.run_apply(self.a, plan=carried, missing_prose=True), 78)
+        self.assertEqual(self.git("rev-parse", "HEAD"), original)
+
+    def test_peer_report_on_newer_main_is_reused_after_refreshing_main(self):
+        report = self.peer_report_on_newer_main()
+        with patch.object(gh, "gh", return_value="https://github.com/org/roadmap/pull/1") as created:
+            self.assertEqual(self.run_apply(self.a, dry_run=False), 0)
+        created.assert_called_once()
+        branch = apply.branch_name(self.plan)
+        self.assertEqual(self.git("ls-remote", "publish", "refs/heads/" + branch).split()[0], report)
+
+    def test_refreshed_main_that_already_published_the_window_opens_nothing(self):
+        self.peer_report_on_newer_main(land_report=True)
+        self.assertEqual(self.run_apply(self.a, dry_run=False), 75)
+        self.no_github.assert_not_called()
+
+    def test_unrefreshable_main_is_retryable_not_a_mismatch(self):
+        self.peer_report_on_newer_main()
+        self.git("remote", "set-url", "origin", str(self.root / "missing.git"))
+        with self.assertRaises(apply.RemoteUnavailable):
+            self.run_apply(self.a, dry_run=False)
+        self.no_github.assert_not_called()
 
     def test_cli_restores_the_saved_policy_for_actual_commit_preparation(self):
         saved = self.root / "plan.json"

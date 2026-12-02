@@ -212,17 +212,51 @@ def require_commit_input(plan, revision, roadmap_dir):
     publication_input.require_message(plan, message)
 
 
+def refresh_canonical_main(roadmap_dir):
+    fetched = _run(["git", "fetch", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main"],
+                   roadmap_dir, check=False)
+    if fetched.returncode:
+        raise RemoteUnavailable(f"could not refresh canonical main: {fetched.stderr.strip()[:200]}")
+
+
+def on_canonical_main(commit, roadmap_dir):
+    """Whether `commit` is on `origin/main`, refetching it once before answering no.
+
+    A peer can prepare and push the same window from a newer main than this checkout last fetched.
+    """
+    for attempt in range(2):
+        if attempt:
+            refresh_canonical_main(roadmap_dir)
+        ancestor = _run(["git", "merge-base", "--is-ancestor", commit, "origin/main"],
+                        roadmap_dir, check=False)
+        if ancestor.returncode not in (0, 1):
+            raise ApplyError("could not inspect retained report ancestry")
+        if ancestor.returncode == 0:
+            return True
+    return False
+
+
+def moved_window(plan, roadmap_dir):
+    """The exit code when `origin/main` no longer records the plan's start, else None."""
+    present = _run(["git", "ls-tree", "--name-only", "origin/main", "--", plan["progress_path"]],
+                   roadmap_dir).stdout.strip()
+    progress = _run(["git", "show", f"origin/main:{plan['progress_path']}"], roadmap_dir).stdout if present else ""
+    live_cursor = files.cursor(progress)
+    if live_cursor and live_cursor != plan["from_sha"]:
+        print("prepared report window is no longer current; preserving its prose and branch")
+        return EX_NOPROGRESS if live_cursor == plan["to_sha"] else EX_RETAINED
+    return None
+
+
 def validate_retained_report(plan, revision, roadmap_dir):
     """Bind the actual candidate's inputs, ancestry and generated file window."""
     require_commit_input(plan, revision, roadmap_dir)
     parent = _run(["git", "rev-parse", f"{revision}^"], roadmap_dir).stdout.strip()
-    ancestor = _run(["git", "merge-base", "--is-ancestor", parent, "origin/main"],
-                    roadmap_dir, check=False)
-    if ancestor.returncode not in (0, 1):
-        raise ApplyError("could not inspect retained report ancestry")
     paths = _run(["git", "diff", "--name-only", parent, revision], roadmap_dir).stdout.split()
-    if ancestor.returncode or sorted(paths) != sorted([plan["status_path"], plan["progress_path"]]):
-        raise publication_input.InputMismatch("retained report ancestry or paths differ")
+    if sorted(paths) != sorted([plan["status_path"], plan["progress_path"]]):
+        raise publication_input.InputMismatch("retained report paths differ")
+    if not on_canonical_main(parent, roadmap_dir):
+        raise publication_input.InputMismatch("retained report is not based on canonical main")
 
     def file_at(ref, path):
         present = _run(["git", "ls-tree", "--name-only", ref, "--", path], roadmap_dir).stdout.strip()
@@ -435,11 +469,9 @@ def run(plan, status_body_file, section_body_file, roadmap_dir, dry_run=False, v
         tree = _run(["git", "ls-tree", "--name-only", ref, "--", path], roadmap_dir)
         return _run(["git", "show", f"{ref}:{path}"], roadmap_dir).stdout if tree.stdout.strip() else None
 
-    current_progress = base_file("origin/main", plan["progress_path"])
-    live_cursor = files.cursor(current_progress or "")
-    if live_cursor and live_cursor != plan["from_sha"]:
-        print("prepared report window is no longer current; preserving its prose and branch")
-        return EX_NOPROGRESS if live_cursor == plan["to_sha"] else EX_RETAINED
+    moved = moved_window(plan, roadmap_dir)
+    if moved:
+        return moved
 
     local = _run(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"],
                  roadmap_dir, check=False)
@@ -460,6 +492,10 @@ def run(plan, status_body_file, section_body_file, roadmap_dir, dry_run=False, v
         except publication_input.InputMismatch as exc:
             print(f"retained progress branch cannot publish ({exc}); preserving it for recovery")
             return EX_RETAINED
+        # Validation may have refreshed `origin/main`.
+        moved = moved_window(plan, roadmap_dir)
+        if moved:
+            return moved
         _run(["git", "checkout", "-q", branch], roadmap_dir)
     else:
         if pending_commit:
@@ -540,6 +576,9 @@ def run(plan, status_body_file, section_body_file, roadmap_dir, dry_run=False, v
     except publication_input.InputMismatch as exc:
         print(f"{exc}; preserving local and remote reports")
         return EX_RETAINED
+    moved = moved_window(plan, roadmap_dir)
+    if moved:
+        return moved
 
     # Re-check between push and create: another worker may have opened the PR for this exact window
     # in the meantime, and the branch name is deterministic so it would be the same branch.

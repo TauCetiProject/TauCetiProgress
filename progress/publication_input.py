@@ -48,6 +48,16 @@ def record(plan):
         prs = files.sorted_prs(plan["prs"])
     except TypeError:
         raise InputMismatch("invalid retained report pull request list") from None
+    # A carried PR can land both behind the cursor and inside the window, so the PR set alone
+    # does not fix which commits facts read. Missing and empty mean the same.
+    try:
+        carried = sorted(
+            ({"number": row["number"], "sha": row["sha"], "landed": row.get("landed")}
+             for row in plan.get("carried") or []),
+            key=lambda row: (row["sha"], files.pr_sort_key(row["number"])),
+        )
+    except (TypeError, KeyError, AttributeError):
+        raise InputMismatch("invalid retained report carried pull requests") from None
     return {
         "schema": "tauceti-progress.publication-input/v1",
         "source": source,
@@ -57,6 +67,7 @@ def record(plan):
             "roadmap", "from_sha", "to_sha", "status_path", "progress_path", "readme_sha", "layers", "sub_roadmaps",
         )},
         "prs": prs,
+        "carried": carried,
     }
 
 

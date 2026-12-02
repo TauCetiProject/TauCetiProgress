@@ -115,14 +115,17 @@ from its independently prepared policy; PR data never chooses the policy.
 Historical reports without a digest remain valid under the empty policy.
 
 New report commits carry a `TauCeti-Progress-Input` trailer: a digest of the
-source binding, history policy, documentation pin, window, paths, PR set and
-roadmap layer inputs. Artifact filenames do not affect it. Before writing
+source binding, history policy, documentation pin, window, paths, PR set,
+carried commits and roadmap layer inputs. Artifact filenames do not affect it. Before writing
 uncommitted files, apply records the same digest in the report branch's Git
 configuration, so a retry cannot reinterpret those bytes under another policy.
 A retained local commit, and the actual commit on an existing remote report
 branch (fetched, never reset), must match the digest and the generated-file
 window before a PR describes them; a mismatch returns 78 and keeps the prepared
-prose. Reports committed without a trailer remain reusable only under the empty
+prose. A candidate whose parent is not on `origin/main` is rechecked after
+fetching canonical `main` once, since a peer may have prepared it on a newer
+main; if that fetch fails apply returns 77, and the live cursor is rechecked
+against the refreshed `main`. Reports committed without a trailer remain reusable only under the empty
 policy. Apply also refuses a plan whose policy is not the one `cmd_apply`
 restored from its saved snapshot.
 
