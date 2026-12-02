@@ -25,6 +25,7 @@ from .provenance import (MigrationMap, ProvenanceError, commit_sources, configur
                          subject_number)
 
 _HISTORY_ROUND = ContextVar("progress_history_round", default=None)
+_HISTORY_CHAIN = ContextVar("progress_history_chain", default=None)
 _MIGRATION = ContextVar("progress_history_migration", default=None)
 MAX_HISTORY_ENTRIES = 4
 MAX_HISTORY_ROWS = 100_000
@@ -36,13 +37,51 @@ def history_round(function):
     def run(*args, **kwargs):
         migration = current_migration()
         token = _HISTORY_ROUND.set({})
+        chain = _HISTORY_CHAIN.set({})
         policy = _MIGRATION.set(migration)
         try:
             return function(*args, **kwargs)
         finally:
             _HISTORY_ROUND.reset(token)
+            _HISTORY_CHAIN.reset(chain)
             _MIGRATION.reset(policy)
     return run
+
+
+def _chain_rows(repo_dir, revision):
+    """`git_history.read(repo_dir, revision)` cut from the round's first-parent chain, or None.
+
+    A planning round asks for the history of the tip, of every roadmap's cursor and of every window
+    between the two. All of them lie on the tip's first-parent chain, 54,000 commits in 2026-12, so
+    the round keeps the longest chain it has read and answers the rest from it. A commit on the chain
+    has the chain from there on as its own first-parent history; and for `a..b` with both on the
+    chain, the commits of the chain older than `a` are `a`'s ancestors and the newer ones are not,
+    so the range is the chain from `b` down to `a`, or nothing if `a` is the newer. Anything else is
+    not answered here.
+    """
+    chain = (_HISTORY_CHAIN.get() or {}).get(os.path.abspath(repo_dir))
+    if chain is None:
+        return None
+    rows, position = chain
+    parts = revision.split("..")
+    end = position.get(parts[-1])
+    if end is None:
+        return None
+    if len(parts) == 1:
+        return rows[end:]
+    start = position.get(parts[0])
+    return None if start is None else rows[end:max(start, end)]
+
+
+def _keep_chain(repo_dir, revision, rows):
+    """Keep `rows`, a commit's whole first-parent history, if it is the longest of the round."""
+    chains = _HISTORY_CHAIN.get()
+    if chains is None or ".." in revision or not 0 < len(rows) <= MAX_HISTORY_ROWS:
+        return
+    key = os.path.abspath(repo_dir)
+    if key not in chains or len(chains[key][0]) < len(rows):
+        chains.clear()  # one chain a round, of one repository
+        chains[key] = (tuple(rows), {row.sha: index for index, row in enumerate(rows)})
 
 
 def current_migration():
@@ -213,10 +252,17 @@ def first_parent_sources(repo_dir, revision, *, repository=None, legacy_reposito
             return _sources(saved, legacy_repository, migration, include_uncited=include_uncited,
                             repository=repository, legacy_through=legacy_through, legacy_tip=legacy_tip,
                             passed=passed)
+        rows = _chain_rows(repo_dir, revision)
+        if rows is not None:
+            return _sources(rows, legacy_repository, migration, include_uncited=include_uncited,
+                            repository=repository, legacy_through=legacy_through, legacy_tip=legacy_tip,
+                            passed=passed)
     try:
         rows = git_history.read(repo_dir, revision)
     except (git_history.HistoryReadError, OSError) as error:
         raise GitError(str(error)) from None
+    if cache_key is not None:
+        _keep_chain(repo_dir, revision, rows)
     if cache_key is not None and len(rows) <= MAX_HISTORY_ROWS:
         while cache and (len(cache) >= MAX_HISTORY_ENTRIES or sum(map(len, cache.values())) + len(rows) > MAX_HISTORY_ROWS):
             del cache[next(iter(cache))]

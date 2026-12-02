@@ -203,6 +203,51 @@ class SourceWindows(unittest.TestCase):
             window.first_parent_sources(self.root, "main", legacy_repository=self.github)
         self.assertEqual(len(log_reads), 3)
 
+    def test_round_answers_every_commit_and_range_of_the_tips_chain_from_one_read(self):
+        def run(*args):
+            subprocess.run(["git", "-C", str(self.root), *args], env=self.env, check=True, capture_output=True)
+
+        chain = [self.commit("one (#1)"), self.commit("two (#2)")]
+        run("checkout", "-q", "-b", "side")
+        side = [self.commit("side a (#3)"), self.commit("side b (#4)")]
+        run("checkout", "-q", "main")
+        chain.append(self.commit("three (#5)"))
+        run("merge", "-q", "--no-ff", "-m", "merge side (#6)", "side")
+        chain.append(window.git(["rev-parse", "HEAD"], self.root).strip())
+        chain.append(self.commit("four (#7)"))
+        commits = chain + side
+        revisions = commits + [f"{a}..{b}" for a in commits for b in commits]
+
+        def read_all():
+            return {revision: window.first_parent_sources(self.root, revision, legacy_repository=self.github,
+                                                          include_uncited=True) for revision in revisions}
+
+        expected = read_all()  # no round: every answer is git's own
+        self.assertEqual([sha for sha, _ in expected[f"{side[1]}..{chain[-1]}"]], [chain[-1], chain[-2], chain[-3]])
+        original = window.git_history.read
+        reads = []
+
+        def counted(repo, revision):
+            reads.append(revision)
+            return original(repo, revision)
+
+        @window.history_round
+        def round_():
+            window.first_parent_sources(self.root, chain[-1], legacy_repository=self.github)
+            first = len(reads)
+            self.assertEqual(read_all(), expected)
+            return first
+
+        with patch.object(window.git_history, "read", side_effect=counted):
+            first = round_()
+        on_chain = set(chain)
+        self.assertEqual(first, 1)
+        # After the tip's read, git is asked only about a commit off the chain or a range with one.
+        self.assertTrue(reads[first:])
+        for revision in reads[first:]:
+            self.assertFalse(set(revision.split("..")) <= on_chain, revision)
+        self.assertIsNone(window._HISTORY_CHAIN.get())
+
     def test_round_cache_bounds_and_legacy_namespaces_are_kept_separate(self):
         one = self.commit("one (#1)")
         self.commit("two (#2)")
