@@ -341,7 +341,9 @@ def first_parent_prs(repo_dir, revision, *, repository=None, legacy_repository=N
     # so that its identity cannot be reused within the round.
     memo, key = _HISTORY_PRS.get(), None
     if memo is not None and ".." not in revision:
-        key = (os.path.abspath(repo_dir), immutable_revision(repo_dir, revision), repository, legacy_repository,
+        # Read the history of the commit the key names: a ref can move between two resolutions.
+        revision = immutable_revision(repo_dir, revision)
+        key = (os.path.abspath(repo_dir), revision, repository, legacy_repository,
                legacy_through, id(migration), sources, include_uncited, repository_id)
         if key in memo:
             return list(memo[key][1])

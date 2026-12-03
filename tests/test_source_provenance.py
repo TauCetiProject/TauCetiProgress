@@ -203,6 +203,43 @@ class SourceWindows(unittest.TestCase):
             window.first_parent_sources(self.root, "main", legacy_repository=self.github)
         self.assertEqual(len(log_reads), 3)
 
+    def test_round_keeps_a_pr_list_under_the_commit_it_was_read_at(self):
+        one = self.commit("one (#1)")
+        resolve = window.immutable_revision
+        moved = []
+
+        def resolve_then_move(repo, revision):
+            sha = resolve(repo, revision)
+            if revision == "main" and not moved:
+                moved.append(self.commit("two (#2)"))
+            return sha
+
+        @window.history_round
+        def round_():
+            with patch.object(window, "immutable_revision", side_effect=resolve_then_move):
+                self.assertEqual(window.first_parent_prs(self.root, "main"), [(one, 1)])
+            self.assertEqual(window.first_parent_prs(self.root, one), [(one, 1)])
+            self.assertEqual(window.first_parent_prs(self.root, "main"), [(moved[0], 2), (one, 1)])
+
+        round_()
+        self.assertTrue(moved)
+
+    def test_round_resolves_a_tips_pr_list_once_and_hands_out_copies(self):
+        tip = [self.commit("one (#1)"), self.commit("two (#2)")][-1]
+
+        @window.history_round
+        def round_():
+            with patch.object(window, "first_parent_sources", wraps=window.first_parent_sources) as resolved:
+                first = window.first_parent_prs(self.root, tip)
+                expected = list(first)
+                first.clear()
+                self.assertEqual(window.first_parent_prs(self.root, tip), expected)
+                self.assertEqual(window.first_parent_prs(self.root, "main"), expected)
+                self.assertEqual(resolved.call_count, 1)
+            return expected
+
+        self.assertEqual([number for _, number in round_()], [2, 1])
+
     def test_round_answers_every_commit_and_range_of_the_tips_chain_from_one_read(self):
         def run(*args):
             subprocess.run(["git", "-C", str(self.root), *args], env=self.env, check=True, capture_output=True)
