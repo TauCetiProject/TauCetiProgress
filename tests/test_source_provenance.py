@@ -203,6 +203,100 @@ class SourceWindows(unittest.TestCase):
             window.first_parent_sources(self.root, "main", legacy_repository=self.github)
         self.assertEqual(len(log_reads), 3)
 
+    def test_round_keeps_a_pr_list_under_the_commit_it_was_read_at(self):
+        one = self.commit("one (#1)")
+        resolve = window.immutable_revision
+        moved = []
+
+        def resolve_then_move(repo, revision):
+            sha = resolve(repo, revision)
+            if revision == "main" and not moved:
+                moved.append(self.commit("two (#2)"))
+            return sha
+
+        @window.history_round
+        def round_():
+            with patch.object(window, "immutable_revision", side_effect=resolve_then_move):
+                self.assertEqual(window.first_parent_prs(self.root, "main"), [(one, 1)])
+            self.assertEqual(window.first_parent_prs(self.root, one), [(one, 1)])
+            self.assertEqual(window.first_parent_prs(self.root, "main"), [(moved[0], 2), (one, 1)])
+
+        round_()
+        self.assertTrue(moved)
+
+    def test_round_resolves_a_tips_pr_list_once_and_hands_out_copies(self):
+        tip = [self.commit("one (#1)"), self.commit("two (#2)")][-1]
+
+        @window.history_round
+        def round_():
+            with patch.object(window, "first_parent_sources", wraps=window.first_parent_sources) as resolved:
+                first = window.first_parent_prs(self.root, tip)
+                expected = list(first)
+                first.clear()
+                self.assertEqual(window.first_parent_prs(self.root, tip), expected)
+                self.assertEqual(window.first_parent_prs(self.root, "main"), expected)
+                self.assertEqual(resolved.call_count, 1)
+            return expected
+
+        self.assertEqual([number for _, number in round_()], [2, 1])
+
+    def test_round_answers_every_commit_and_range_of_the_tips_chain_from_one_read(self):
+        def run(*args):
+            subprocess.run(["git", "-C", str(self.root), *args], env=self.env, check=True, capture_output=True)
+
+        chain = [self.commit("one (#1)"), self.commit("two (#2)")]
+        run("checkout", "-q", "-b", "side")
+        side = [self.commit("side a (#3)"), self.commit("side b (#4)")]
+        run("checkout", "-q", "main")
+        chain.append(self.commit("three (#5)"))
+        run("merge", "-q", "--no-ff", "-m", "merge side (#6)", "side")
+        chain.append(window.git(["rev-parse", "HEAD"], self.root).strip())
+        chain.append(self.commit("four (#7)"))
+        commits = chain + side
+        revisions = commits + [f"{a}..{b}" for a in commits for b in commits]
+
+        def read_all():
+            return {revision: window.first_parent_sources(self.root, revision, legacy_repository=self.github,
+                                                          include_uncited=True) for revision in revisions}
+
+        expected = read_all()  # no round: every answer is git's own
+        ancestry = {(a, b): window.is_ancestor(self.root, a, b) for a in commits for b in commits}
+        numbers = {c: window.first_parent_prs(self.root, c, include_uncited=True) for c in commits}
+        self.assertEqual([sha for sha, _ in expected[f"{side[1]}..{chain[-1]}"]], [chain[-1], chain[-2], chain[-3]])
+        original = window.git_history.read
+        reads = []
+
+        def counted(repo, revision):
+            reads.append(revision)
+            return original(repo, revision)
+
+        @window.history_round
+        def round_():
+            window.first_parent_sources(self.root, chain[-1], legacy_repository=self.github)
+            first = len(reads)
+            self.assertEqual(read_all(), expected)
+            with patch.object(window.subprocess, "run", wraps=subprocess.run) as git_runs:
+                self.assertEqual({(a, b): window.is_ancestor(self.root, a, b) for a in commits for b in commits},
+                                 ancestry)
+                # Only a pair with a commit off the chain goes to git.
+                self.assertEqual(git_runs.call_count, len(commits) ** 2 - len(chain) ** 2)
+            for _ in range(2):
+                again = {c: window.first_parent_prs(self.root, c, include_uncited=True) for c in commits}
+                self.assertEqual(again, numbers)
+                again[chain[-1]].clear()  # a caller's list is its own
+            return first
+
+        with patch.object(window.git_history, "read", side_effect=counted):
+            first = round_()
+        on_chain = set(chain)
+        self.assertEqual(first, 1)
+        # After the tip's read, git is asked only about a commit off the chain or a range with one.
+        self.assertTrue(reads[first:])
+        for revision in reads[first:]:
+            self.assertFalse(set(revision.split("..")) <= on_chain, revision)
+        self.assertIsNone(window._HISTORY_CHAIN.get())
+        self.assertIsNone(window._HISTORY_PRS.get())
+
     def test_round_cache_bounds_and_legacy_namespaces_are_kept_separate(self):
         one = self.commit("one (#1)")
         self.commit("two (#2)")

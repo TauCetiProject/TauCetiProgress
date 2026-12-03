@@ -25,6 +25,8 @@ from .provenance import (MigrationMap, ProvenanceError, commit_sources, configur
                          subject_number)
 
 _HISTORY_ROUND = ContextVar("progress_history_round", default=None)
+_HISTORY_CHAIN = ContextVar("progress_history_chain", default=None)
+_HISTORY_PRS = ContextVar("progress_history_prs", default=None)
 _MIGRATION = ContextVar("progress_history_migration", default=None)
 MAX_HISTORY_ENTRIES = 4
 MAX_HISTORY_ROWS = 100_000
@@ -36,13 +38,53 @@ def history_round(function):
     def run(*args, **kwargs):
         migration = current_migration()
         token = _HISTORY_ROUND.set({})
+        chain = _HISTORY_CHAIN.set({})
+        prs = _HISTORY_PRS.set({})
         policy = _MIGRATION.set(migration)
         try:
             return function(*args, **kwargs)
         finally:
             _HISTORY_ROUND.reset(token)
+            _HISTORY_CHAIN.reset(chain)
+            _HISTORY_PRS.reset(prs)
             _MIGRATION.reset(policy)
     return run
+
+
+def _chain_rows(repo_dir, revision):
+    """`git_history.read(repo_dir, revision)` cut from the round's first-parent chain, or None.
+
+    A planning round asks for the history of the tip, of every roadmap's cursor and of every window
+    between the two. All of them lie on the tip's first-parent chain, 54,000 commits in 2026-12, so
+    the round keeps the longest chain it has read and answers the rest from it. A commit on the chain
+    has the chain from there on as its own first-parent history; and for `a..b` with both on the
+    chain, the commits of the chain older than `a` are `a`'s ancestors and the newer ones are not,
+    so the range is the chain from `b` down to `a`, or nothing if `a` is the newer. Anything else is
+    not answered here.
+    """
+    chain = (_HISTORY_CHAIN.get() or {}).get(os.path.abspath(repo_dir))
+    if chain is None:
+        return None
+    rows, position = chain
+    parts = revision.split("..")
+    end = position.get(parts[-1])
+    if end is None:
+        return None
+    if len(parts) == 1:
+        return rows[end:]
+    start = position.get(parts[0])
+    return None if start is None else rows[end:max(start, end)]
+
+
+def _keep_chain(repo_dir, revision, rows):
+    """Keep `rows`, a commit's whole first-parent history, if it is the longest of the round."""
+    chains = _HISTORY_CHAIN.get()
+    if chains is None or ".." in revision or not 0 < len(rows) <= MAX_HISTORY_ROWS:
+        return
+    key = os.path.abspath(repo_dir)
+    if key not in chains or len(chains[key][0]) < len(rows):
+        chains.clear()  # one chain a round, of one repository
+        chains[key] = (tuple(rows), {row.sha: index for index, row in enumerate(rows)})
 
 
 def current_migration():
@@ -118,6 +160,11 @@ def is_ancestor(repo_dir, maybe_ancestor, descendant):
     the history was rewritten or the cursor refers to another repository, and computing a range
     from it would silently produce nonsense.
     """
+    # Two commits of the round's chain: the older is the ancestor. git takes 0.15 s to say so on
+    # TauCeti, and a planning round asks some three thousand times.
+    chain = (_HISTORY_CHAIN.get() or {}).get(os.path.abspath(repo_dir))
+    if chain is not None and maybe_ancestor in chain[1] and descendant in chain[1]:
+        return chain[1][maybe_ancestor] >= chain[1][descendant]
     proc = subprocess.run(
         ["git", "-C", str(repo_dir), "merge-base", "--is-ancestor", maybe_ancestor, descendant],
         capture_output=True,
@@ -213,10 +260,17 @@ def first_parent_sources(repo_dir, revision, *, repository=None, legacy_reposito
             return _sources(saved, legacy_repository, migration, include_uncited=include_uncited,
                             repository=repository, legacy_through=legacy_through, legacy_tip=legacy_tip,
                             passed=passed)
+        rows = _chain_rows(repo_dir, revision)
+        if rows is not None:
+            return _sources(rows, legacy_repository, migration, include_uncited=include_uncited,
+                            repository=repository, legacy_through=legacy_through, legacy_tip=legacy_tip,
+                            passed=passed)
     try:
         rows = git_history.read(repo_dir, revision)
     except (git_history.HistoryReadError, OSError) as error:
         raise GitError(str(error)) from None
+    if cache_key is not None:
+        _keep_chain(repo_dir, revision, rows)
     if cache_key is not None and len(rows) <= MAX_HISTORY_ROWS:
         while cache and (len(cache) >= MAX_HISTORY_ENTRIES or sum(map(len, cache.values())) + len(rows) > MAX_HISTORY_ROWS):
             del cache[next(iter(cache))]
@@ -281,6 +335,18 @@ def first_parent_prs(repo_dir, revision, *, repository=None, legacy_repository=N
         sources = commit_sources()
     except ProvenanceError as error:
         raise GitError(str(error)) from None
+    # A commit's whole history is asked for once per roadmap with the same arguments (the tip, by
+    # `unaccounted_prs`, `earliest_merged`, `bootstrap_from_sha`), and resolving 54,000 citations
+    # each time was a third of a planning round. The answer holds a reference to the migration map
+    # so that its identity cannot be reused within the round.
+    memo, key = _HISTORY_PRS.get(), None
+    if memo is not None and ".." not in revision:
+        # Read the history of the commit the key names: a ref can move between two resolutions.
+        revision = immutable_revision(repo_dir, revision)
+        key = (os.path.abspath(repo_dir), revision, repository, legacy_repository,
+               legacy_through, id(migration), sources, include_uncited, repository_id)
+        if key in memo:
+            return list(memo[key][1])
     out = []
     seen = {}
     for sha, citation in first_parent_sources(repo_dir, revision, repository=repository,
@@ -302,6 +368,11 @@ def first_parent_prs(repo_dir, revision, *, repository=None, legacy_repository=N
             out.append((sha, number))
         except ProvenanceError as error:
             raise GitError(f"commit {sha[:12]}: {error}") from None
+    if key is not None and len(out) <= MAX_HISTORY_ROWS \
+            and (_HISTORY_CHAIN.get() or {}).get(key[0], ((), {}))[1].get(key[1]) is not None:
+        while len(memo) >= MAX_HISTORY_ENTRIES:
+            del memo[next(iter(memo))]
+        memo[key] = (migration, tuple(out))
     return out
 
 
