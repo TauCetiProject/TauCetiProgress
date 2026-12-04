@@ -285,8 +285,10 @@ class Repo:
         (work / "validator").symlink_to(ROOT)
         output = work / "output"
         output.touch()
+        # `-e` as Actions runs a step that names no shell: a command whose status the block reads
+        # afterwards ends the step there unless the block guards it.
         proc = subprocess.run(
-            ["bash", "-c", run_block(step)], cwd=work, capture_output=True, text=True,
+            ["bash", "-e", "-c", run_block(step)], cwd=work, capture_output=True, text=True,
             env={"PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}", "FAKE_STATE": str(self.tmp / "state.json"),
                  "GITHUB_OUTPUT": str(output), "REPO": "TauCetiProject/TauCetiRoadmap", "GH_TOKEN": "t",
                  "QUEUE_TOKEN": "q", "ROADMAP_DIR": "TauCetiRoadmap", "COMPLETED_DIR": "Completed",

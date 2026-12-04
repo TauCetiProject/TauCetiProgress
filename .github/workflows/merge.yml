@@ -260,7 +260,7 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           if ! numbers="$(jq -ec '
                  if type == "array" and length >= 1 and length <= 50
                     and all(.[]; type == "number" and . == floor and . > 0)
@@ -649,7 +649,7 @@ jobs:
           LANDED: ${{ steps.land.outputs.reports }}
           COMMIT: ${{ steps.land.outputs.commit }}
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           stranded=0
           while read -r pr; do
             for attempt in 1 2 3; do
