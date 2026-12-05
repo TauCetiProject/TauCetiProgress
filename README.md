@@ -249,8 +249,9 @@ TauCeti site's Progress page (`scripts/roadmap_progress.py` in the TauCeti repos
 `to_sha` equals the status header's; `readme_sha` is the SHA-256 of the README the layers were read
 from; `layers` is a non-empty list (at most 64) of `{"id", "state", "remaining"?}` with `id` a short
 label (`Layer 3`, `Lane G`, `L0A`), `state` one of `done`, `partial`, `untouched`, `unassessed` (the
-material said nothing), and `remaining` an optional one-line note of at most 200 characters with no
-angle brackets. No other keys anywhere. Keys are sorted and the JSON is compact;
+material said nothing), and `remaining` an optional one-line note of at most 200 characters. No other
+keys anywhere. Keys are sorted and the JSON is compact, with `<` and `>` in a note written as
+`\u003c` and `\u003e` so that no note can close the comment;
 `files.require_coverage` is the one definition, and both the worker and the gate run it.
 
 **Trust boundary.** The model supplies only the assessments, as JSON inside a fenced
