@@ -139,7 +139,7 @@ def test_coverage_binds_every_listed_layer_once_and_nothing_else():
         ("an entry that is not an object", ["Layer 0: done"], "must be an object"),
         ("an unknown key", [dict(ENTRIES[0], note="x")] + ENTRIES[1:], "unknown field"),
         ("an illegal state", [dict(ENTRIES[1], state="soon"), ENTRIES[0], ENTRIES[2]], "expected one of"),
-        ("a note that closes the comment", [dict(ENTRIES[0], remaining="x --> y")] + ENTRIES[1:], "angle brackets"),
+        ("a control character in a note", [dict(ENTRIES[0], remaining="x\ty")] + ENTRIES[1:], "control characters"),
         ("an empty note", [dict(ENTRIES[1], remaining="")] + [ENTRIES[0], ENTRIES[2]], "empty"),
     ]
     for label, entries, needle in cases:

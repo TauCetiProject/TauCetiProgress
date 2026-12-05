@@ -161,8 +161,8 @@ material does not let you say. The block describes the whole roadmap as it now s
 window. A layer the previous report called `done` or `partial` keeps that state unless this window
 or a changed README gives a reason to change it; it does not become `unassessed` merely because
 nothing for it landed in this window. `unassessed` means neither this window's facts nor the earlier
-reports let you judge the layer. `remaining` is optional: one line, at most 200 characters, no angle
-brackets, naming what remains for the next contributor; omit the key rather than leave it empty.
+reports let you judge the layer. `remaining` is optional: one line, at most 200 characters,
+naming what remains for the next contributor; omit the key rather than leave it empty.
 No other keys. A script turns this block into a machine-readable header and removes it from the
 prose; the report is refused if the block is missing, is not valid JSON, names a layer or roadmap
 the plan does not list, or leaves one out. When you cannot judge a layer, say `unassessed`; do not leave the

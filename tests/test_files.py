@@ -95,6 +95,24 @@ def test_coverage_header_round_trips_and_passes_the_gate():
     files.validate_update("PDE", None, plain, None, progress2, expect_from_sha=A)
 
 
+def test_angle_brackets_in_a_note_are_escaped_in_the_header():
+    note = "norming for 1 < p < ∞, then x --> y"
+    cov = dict(COV, layers=[dict(COV["layers"][0], remaining=note)] + COV["layers"][1:])
+    status, progress = _pair(coverage=cov)
+    line = next(ln for ln in status.splitlines() if files.COVERAGE_MARKER in ln)
+    assert line.startswith("<!--") and line.endswith("-->") and "<" not in line[4:] and ">" not in line[:-3]
+    assert "1 \\u003c p" in line and files.parse_status(status)["coverage"] == cov
+    files.validate_update("PDE", None, status, None, progress, expect_from_sha=A)
+    # The escaped spelling is the canonical one: the same note written raw is another file.
+    raw = status.replace("\\u003c", "<").replace("\\u003e", ">")
+    try:
+        files.validate_update("PDE", None, raw, None, progress, expect_from_sha=A)
+    except FormatError:
+        pass
+    else:
+        raise AssertionError("a raw angle bracket in the header passed the gate")
+
+
 def test_coverage_header_must_fit_the_status_header_and_the_schema():
     lane = {"id": "Lane A", "state": "done"}
     cases = [
@@ -109,7 +127,6 @@ def test_coverage_header_must_fit_the_status_header_and_the_schema():
         ("a layer twice", dict(COV, layers=[lane, lane]), "twice"),
         ("an unknown layer field", dict(COV, layers=[dict(lane, note="x")]), "unknown field"),
         ("an unsafe id", dict(COV, layers=[dict(lane, id="<b>")]), "short label"),
-        ("a note that closes the comment", dict(COV, layers=[dict(lane, remaining="x --> y")]), "angle brackets"),
         ("an overlong note", dict(COV, layers=[dict(lane, remaining="x" * 201)]), "200"),
         ("a lone surrogate in a note", dict(COV, layers=[dict(lane, remaining="a \ud800 b")]), "lone surrogates"),
         ("too many layers", dict(COV, layers=[{"id": f"L{i}", "state": "done"} for i in range(65)]), "cap"),
