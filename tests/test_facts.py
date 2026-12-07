@@ -217,6 +217,36 @@ def test_a_carried_commit_must_cite_its_pr_behind_the_window():
         refused(tmp, first, second, [102, 101], {second: 101})  # ahead of the cursor
 
 
+def test_a_carry_batch_with_nothing_attributable_gives_way_to_one_that_has():
+    from progress import plan
+
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run(["git", "init", "-q", "-b", "main", tmp], check=True, capture_output=True)
+        commit(tmp, "init", {"README.md": "x"})
+        gone = commit(tmp, "feat: gone (#100)", {"TauCeti/G.lean": ALPHA.replace("alpha", "gamma")})
+        alpha = commit(tmp, "feat: alpha (#101)", {"TauCeti/A.lean": ALPHA})
+        cursor = commit(tmp, "chore: drop (#102)", {"TauCeti/G.lean": None})
+        tip = commit(tmp, "docs: readme (#103)", {"README.md": "y"})
+        batches = [{100: [gone]}, {101: [alpha]}]
+        base = int(tip[:12], 16)
+
+        def best(first):
+            return {"from_sha": cursor, "fresh": [], "carried": batches[first], "prs": list(batches[first]),
+                    "carry_turns": 2, "carry": lambda turn: batches[(first + turn - base) % 2]}
+
+        refused(facts.EmptyWindow, lambda: facts.collect(
+            tmp, cursor, tip, pr_numbers=[100], carried={gone: 100}, docs=docs_for(tip, with_beta=False)))
+        for first in (0, 1):
+            chosen = best(first)
+            plan._reportable_carry(chosen, tmp, tip, docs_for(tip, with_beta=False), None, None)
+            assert (chosen["prs"], chosen["carried"]) == ([101], {101: [alpha]}), (first, chosen["prs"])
+        # With nothing attributable anywhere the first choice stands.
+        batches[1] = {100: [gone]}
+        chosen = best(0)
+        plan._reportable_carry(chosen, tmp, tip, docs_for(tip, with_beta=False), None, None)
+        assert chosen["prs"] == [100], chosen["prs"]
+
+
 def test_the_pr_filter_is_honoured():
     with tempfile.TemporaryDirectory() as tmp:
         root, first, second = repo_with_two_prs(tmp)

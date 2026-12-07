@@ -177,10 +177,8 @@ class Attribution:
         for sha, key in rows:
             if isinstance(key, int) and key not in labelled:
                 groups.setdefault(key, []).append(sha)
-        pending = {key: shas for key, shas in groups.items() if key not in self._area_of}
-        if pending:
-            self._classify(pending, rows, from_sha, to_sha)
-        named = sorted(key for key in groups if self._area_of[key] == area)
+        areas = self._classify(groups, rows, from_sha, to_sha)
+        named = sorted(key for key in groups if areas[key] == area)
         unknown = [key for key in named if key not in self._labels]
         if unknown:
             found = self._roadmap_labels(unknown)
@@ -192,13 +190,14 @@ class Attribution:
         for sha, key in rows:
             if isinstance(key, str):
                 groups.setdefault(key, []).append(sha)
-        pending = {key: shas for key, shas in groups.items() if key not in self._area_of}
-        if pending:
-            self._classify(pending, rows, start, end)
+        areas = self._classify(groups, rows, start, end)
         # Rows are newest first, so each group ends with its earliest commit.
-        return {key: shas[-1] for key, shas in groups.items() if self._area_of[key] == area}
+        return {key: shas[-1] for key, shas in groups.items() if areas[key] == area}
 
     def _classify(self, groups, rows, start, end):
+        """`{key: area or None}` for each group of commits. An answer is kept for the commits it was
+        read from: another window can hold other landings of the same pull request."""
+        groups = dict(groups)
         # The queue lands a split pull request as consecutive commits, which can cross either end of
         # the range. Reading the rest of that run makes every window classify it the same way.
         if rows:
@@ -209,14 +208,21 @@ class Attribution:
             newest_sha, newest_key = rows[0]
             if self.tip and newest_key in groups and newest_sha == window.immutable_revision(self.repo_dir, end):
                 groups[newest_key] = self._run(newest_key, self._after(end)) + groups[newest_key]
-        commits = read_commits(self.repo_dir, [sha for shas in groups.values() for sha in shas])
+        pending = {key: shas for key, shas in groups.items() if (key, tuple(shas)) not in self._area_of}
+        commits = read_commits(self.repo_dir, [sha for shas in pending.values() for sha in shas])
         classify = _labeller().classify
-        for key, shas in groups.items():
+        for key, shas in pending.items():
             paths = sorted({path for sha in shas for path in commits[sha][2]})
-            labels = {classify(commits[sha][0], commits[sha][1], paths, self.areas) for sha in shas}
+            try:
+                labels = {classify(commits[sha][0], commits[sha][1], paths, self.areas) for sha in shas}
+            except (TypeError, ValueError, AttributeError, KeyError):
+                # The labeller trips on some malformed markers (a `focus` that is not a string).
+                # Such a description names no roadmap; it must not end the round for the others.
+                labels = set()
             label = labels.pop() if len(labels) == 1 else ""
             area = label[len(LABEL_PREFIX):] if label.startswith(LABEL_PREFIX) else None
-            self._area_of[key] = area if area in self.areas else None
+            self._area_of[key, tuple(shas)] = area if area in self.areas else None
+        return {key: self._area_of[key, tuple(shas)] for key, shas in groups.items()}
 
     def _before(self, start):
         return window.git(["rev-list", "--first-parent", f"--max-count={MAX_SPLIT}", start, "--"],

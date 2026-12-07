@@ -72,7 +72,11 @@ holds is classified from its merged commits in the same way, and
 confirms that it carries no `roadmap/` label (`gh.roadmap_labels`, or
 `NativeRepository.roadmap_labels` on Forgejo: one request per pull request whose
 commits name the area being planned). A pull request with any roadmap label keeps
-it. An unreadable label aborts planning. Windows only: a first window is placed
+it. An unreadable label aborts planning. A classification is kept for the commits
+it was read from, since another window can hold other landings of the same pull
+request, and a description the labeller cannot parse names no roadmap. With a label
+cache, other roadmaps' cached histories only save reading: the roadmap chosen for a
+report is planned again against its own freshly read history and the forge. Windows only: a first window is placed
 without these pull requests.
 Provenance errors outside those reads cannot stop a report, and an unreported
 area that only commit attribution could start is set aside when its history is

@@ -620,6 +620,15 @@ def test_a_carried_pr_is_allowed():
     call(section_prs=make_section_prs(window=(1, 2), carriable=(3, 99)))
 
 
+def test_more_carried_prs_than_the_planner_may_carry_are_refused():
+    from progress.plan import PASSED_CARRY_LIMIT
+
+    many = tuple(range(100, 101 + PASSED_CARRY_LIMIT))
+    content = make_content(prs=(1, *many))
+    refuses(lambda: call(content=content, section_prs=make_section_prs(window=(1,), carriable=many)), "at most")
+    call(content=make_content(prs=(1, *many[1:])), section_prs=make_section_prs(window=(1,), carriable=many))
+
+
 def test_a_window_pr_the_section_omits_is_allowed():
     # Labels decide which window PRs belong to the roadmap; the gate does not read them.
     call(section_prs=make_section_prs(window=(1, 2, 3, 4)))

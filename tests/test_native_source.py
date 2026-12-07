@@ -343,7 +343,11 @@ class NativePlanning(unittest.TestCase):
         self.closed = [{**self.row(7), "labels": [{"name": "Roadmap/Area"}, {"name": "ready"}]},
                        {**self.row(8), "labels": None}]
         self.assertEqual(self.content.roadmap_labels([7, 8]), {7: ["Roadmap/Area"], 8: []})
-        self.closed[1]["labels"] = [{"id": 3}]
+        for unavailable in ([{"id": 3}], False, {}, "roadmap/Area"):
+            self.closed[1]["labels"] = unavailable
+            with self.subTest(labels=unavailable), self.assertRaises(Incomplete):
+                self.content.roadmap_labels([8])
+        del self.closed[1]["labels"]
         with self.assertRaises(Incomplete):
             self.content.roadmap_labels([8])
 

@@ -172,8 +172,10 @@ landed at or behind the cursor, and listed in no section is carried into the nex
 the plan names it under `carried`, one row per commit citing it with its landing date, and `facts`
 attributes its declarations. Beyond the PRs its window already holds, a section carries at most 20.
 The backlog is ordered, PRs with a changed Lean file still in the documented commit first and then by
-earliest landing, and cut into batches of 20; the documented commit picks the batch, so a batch
-`facts` can attribute nothing to does not hold the others back. The rest ride later sections. The merge gate holds a section's `prs` to the same two sources: each must be cited on
+earliest landing, and cut into batches of 20 (a short last batch is filled from the front); the
+documented commit picks the batch, and when `facts` can attribute nothing to it the planner moves to
+the next that it can. The rest ride later sections. The merge gate refuses a section that carries
+more than 20. The merge gate holds a section's `prs` to the same two sources: each must be cited on
 the first-parent chain of its window, or meet this carry rule. A PR that one roadmap reported and a
 relabel then moved to another is carried there too, and so appears in both.
 

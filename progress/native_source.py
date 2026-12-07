@@ -166,7 +166,12 @@ class NativeRepository:
         self._check_binding()
         found = {}
         for number in numbers:
-            raw = self.api.pull(self.repository, _number(number, "PR number")).get("labels") or []
+            row = self.api.pull(self.repository, _number(number, "PR number"))
+            if not isinstance(row, dict) or "labels" not in row:
+                raise Incomplete("Progress PR labels are unavailable")
+            # Forgejo represents an empty label list as null; anything else that is not a list of
+            # named labels is no confirmation that the PR carries none.
+            raw = [] if row["labels"] is None else row["labels"]
             if not isinstance(raw, list) or any(
                 not isinstance(label, dict) or not isinstance(label.get("name"), str) for label in raw
             ):

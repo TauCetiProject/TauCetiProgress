@@ -60,6 +60,10 @@ class FactsError(RuntimeError):
     """The factual spine could not be established. Never treated as "nothing happened"."""
 
 
+class EmptyWindow(FactsError):
+    """Nothing could be attributed to any of the selected pull requests."""
+
+
 def module_page_for_file(path):
     """The documentation page a source file's declarations live on, or None."""
     if not path.startswith(LEAN_PREFIX) or not path.endswith(LEAN_SUFFIX):
@@ -426,7 +430,7 @@ def collect(repo_dir, from_sha, to_sha, pr_numbers=None, docs=None, documentatio
     # so the next report covers these pull requests along with whatever follows them. The case it
     # gets wrong, a window whose pull requests genuinely changed neither, waits until one that does lands.
     if numbers and not ordered and not exports:
-        raise FactsError(
+        raise EmptyWindow(
             f"no declaration could be attributed to any of the window's {len(numbers)} pull "
             f"request(s) ({len(pr_of_commit)} merge commit(s) found, {len(files)} Lean file(s) "
             f"changed, {removed} removed by the documented commit); refusing to report the window as empty"

@@ -482,7 +482,9 @@ def test_a_section_carries_the_earliest_landings_up_to_the_limit():
         # Each turn offers another batch, so one that `facts` refuses does not hold back the rest.
         assert [list(passed.behind(shas[3], labelled, set(), limit=1, turn=turn)) for turn in range(4)] \
             == [[1], [2], [3], [1]]
-        assert list(passed.behind(shas[3], labelled, set(), limit=2, live=lambda found: {3}, turn=1)) == [2]
+        # A short last batch is filled from the front, so it still carries `limit` pull requests.
+        assert list(passed.behind(shas[3], labelled, set(), limit=2, live=lambda found: {3}, turn=1)) == [3, 2]
+        assert list(passed.behind(shas[3], labelled, set(), limit=2, turn=1)) == [3, 1]
 
 
 def test_the_limit_spares_the_earlier_commits_of_a_pr_that_lands_again_in_the_window():

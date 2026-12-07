@@ -469,6 +469,33 @@ def _surviving(repo_dir, to_sha):
     return live
 
 
+def _reportable_carry(best, code_dir, to_sha, docs, facades, source):
+    """Move `best` to the first carry batch `facts` can attribute something to.
+
+    `facts` refuses a section it can attribute nothing to, and at one documented commit the planner
+    would offer that batch again every round. Only a backlog over the limit has another batch to
+    offer, so only then are the facts collected here as well as in their own stage.
+    """
+    from . import facts
+
+    base, first = int(to_sha[:12], 16), (best["carried"], best["prs"])
+    for step in range(best["carry_turns"] if best["carry_turns"] > 1 else 0):
+        if step:
+            best["carried"] = best["carry"](base + step)
+            best["prs"] = best["fresh"] + [number for number in best["carried"] if number not in best["fresh"]]
+        try:
+            facts.collect(code_dir, best["from_sha"], to_sha, pr_numbers=best["prs"], docs=docs, facades=facades,
+                          carried={sha: number for number, shas in best["carried"].items() for sha in shas},
+                          **({"source_record": source.record()} if source else {}))
+        except facts.EmptyWindow:
+            continue
+        except Exception:  # noqa: BLE001
+            # Anything else is the facts stage's to report, on the batch already chosen.
+            return
+        return
+    best["carried"], best["prs"] = first  # no batch has anything: the choice stays as it was
+
+
 class PassedCitations:
     """Mainline commits that cite a PR, by position on the chain to `to_sha`.
 
@@ -519,8 +546,10 @@ class PassedCitations:
             alive = live({number: found[number] for number in extra}) if live else set(extra)
             # Rows are newest first, so each PR's last commit is its earliest landing.
             extra.sort(key=lambda number: (number not in alive, -self._position[found[number][-1]]))
+            # A short last batch is filled from the front: a section that could carry `limit`
+            # must not fall under a planner's minimum because of where the cut fell.
             at = limit * (turn % -(-len(extra) // limit))
-            dropped = set(extra) - set(extra[at:at + limit])
+            dropped = set(extra) - {extra[(at + i) % len(extra)] for i in range(limit)}
             found = {number: shas for number, shas in found.items() if number not in dropped}
         return found
 
@@ -907,7 +936,10 @@ def build_plan(
         if window.is_ancestor(code_dir, from_sha, to_sha):
             commit_prs = attribution.in_window(area, from_sha, to_sha)
             # A pull request merged while the labeller was not running has no label to be found by.
-            in_window = {**attribution.unlabelled(area, from_sha, to_sha, labelled), **area_prs}
+            # Other roadmaps' cached histories may hold a label since removed, so a roadmap whose
+            # own history has been read in full trusts only that, and the forge for the rest.
+            known = set(area_prs) if area in refreshed else labelled
+            in_window = {**attribution.unlabelled(area, from_sha, to_sha, known), **area_prs}
         else:
             in_window = area_prs
         if not in_window and not commit_prs:
@@ -916,11 +948,17 @@ def build_plan(
         fresh = area_window(code_dir, in_window, from_sha, to_sha, commit_prs, **history)
         # The one exception to the window being the only authority: work an earlier reader could
         # not see. It rides in this section's `prs`, since the cursor cannot go back for it.
-        carried = {}
+        carried, carry, turns = {}, None, 1
         if not bootstrapped:
-            carried = passed.behind(from_sha, area_prs, files.reported_prs(progress_text),
-                                    limit=PASSED_CARRY_LIMIT, keep=set(fresh), live=_surviving(code_dir, to_sha),
-                                    turn=int(to_sha[:12], 16))
+            reported = files.reported_prs(progress_text)
+
+            def carry(turn):
+                return passed.behind(from_sha, area_prs, reported, limit=PASSED_CARRY_LIMIT, keep=set(fresh),
+                                     live=_surviving(code_dir, to_sha), turn=turn)
+
+            carried = carry(int(to_sha[:12], 16))
+            extra = sum(1 for number in passed.behind(from_sha, area_prs, reported) if number not in fresh)
+            turns = -(-extra // PASSED_CARRY_LIMIT) if PASSED_CARRY_LIMIT else 1
         if not fresh and not carried:
             skipped.append(f"{area}: nothing new since {from_sha[:7]}")
             return
@@ -932,12 +970,16 @@ def build_plan(
                 "from_sha": from_sha,
                 "prs": fresh + [number for number in carried if number not in fresh],
                 "carried": carried,
+                "fresh": fresh,
+                "carry": carry,
+                "carry_turns": turns,
                 "bootstrapped": bootstrapped,
                 "status_text": status_text,
                 "progress_text": progress_text,
             }
         )
 
+    refreshed = set()
     before_candidates = len(skipped)
     for area in eligible:
         consider(area)
@@ -970,14 +1012,11 @@ def build_plan(
     # The cache cannot see a label added to a PR that closed before its last search, and a cursor
     # recorded past that PR's merge would leave it out of every later window. So the chosen area is
     # read in full before its window is planned, and the choice is made again if that changed it.
-    refreshed = set()
     while label_cache is not None and best["area"] not in refreshed:
         area = best["area"]
         refreshed.add(area)
         exact = (labels_reader.refresh(label_cache, area) if source
                  else gh.refresh_cached_area(label_cache, area))
-        if exact == histories[area]:
-            break
         histories[area] = exact
         # Rebuilt, not extended: a label the refresh found removed must stop excluding its PR.
         was = set(labelled)
@@ -997,6 +1036,7 @@ def build_plan(
     area_layers, area_readme_sha = read_area_layers(roadmap_dir, best["rel_dir"])
     sub_roadmaps = read_sub_roadmaps(roadmap_dir, best["area"], best["rel_dir"])
     facades = read_area_facades(roadmap_dir, best["rel_dir"])
+    _reportable_carry(best, code_dir, to_sha, docs, facades, source)
 
     from .facts import required_modules
 
