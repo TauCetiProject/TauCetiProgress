@@ -69,7 +69,7 @@ class CommitAttribution(unittest.TestCase):
         section = files.render_section(area, self.initial, to_sha, [1], "window", "body")
         (self.roadmap / "TauCetiRoadmap" / area / "PROGRESS.md").write_text(files.new_progress_file(area) + section)
 
-    def plan(self, labels, area, documented=None):
+    def plan(self, labels, area, documented=None, **options):
         documented = documented or window.head_sha(self.code, "main")
         reader = SimpleNamespace(source_commit=lambda: documented, generation="pages/test",
                                  require_coverage=lambda paths: None, pin=lambda: {"source_commit": documented})
@@ -77,6 +77,7 @@ class CommitAttribution(unittest.TestCase):
                 patch.object(gh, "closed_prs_for_areas",
                              lambda areas, **_: {a: {n: None for n in labels.get(a, [])} for a in areas}):
             return plan.build_plan(self.roadmap, self.code, open_prs=[], ref="main", min_prs=1, only_area=area,
+                                   **options,
                                    commits=[{"commit": {"committedDate": "2026-01-01T00:00:00Z"},
                                              "messageHeadline": "progress: X (2026-01-01)"}])
 
@@ -244,6 +245,34 @@ class CommitAttribution(unittest.TestCase):
         with patch.object(gh, "roadmap_labels", side_effect=gh.GhError("unreadable")), \
                 self.assertRaises(gh.GhError):
             self.plan({"Surfaces": [5]}, "Surfaces")
+
+    def test_a_label_the_cache_refresh_finds_removed_no_longer_excludes_its_pull_request(self):
+        start = self.unlabelled_history()
+        cache = pathlib.Path(self.code).parent / "labels.json"
+        with patch.object(gh, "cached_closed_prs_for_areas", lambda path, areas, **_: {"Surfaces": {5: None, 6: None}}), \
+                patch.object(gh, "refresh_cached_area", lambda path, area: {5: None}), \
+                patch.object(gh, "roadmap_labels", lambda numbers: {n: ["roadmap/Unknown"] if n == 8 else [] for n in numbers}):
+            got = self.plan({}, "Surfaces", label_cache=cache)
+        self.assertEqual((got["prs"], got["from_sha"]), ([6, 5], start))
+
+    def test_an_unlabelled_split_pull_request_is_classified_whole_on_both_sides_of_a_cursor(self):
+        message = "feat: split (#6)\n\nRoadmap: Surfaces"
+        self.commit(message, ["TauCeti/S.lean"])
+        middle = self.commit(message, ["scripts/tool.py"])
+        tip = self.commit(message, ["TauCeti/T.lean"])
+        before = window.first_parent_before(self.code, middle)
+        for start, end in ((middle, tip), (self.initial, before)):
+            attribution = commit_attribution.Attribution(self.code, {"Surfaces"}, tip=tip,
+                                                         roadmap_labels=lambda numbers: {n: [] for n in numbers})
+            # Each part alone would read as roadmap work; with its infrastructure commit it is none.
+            self.assertEqual(attribution.unlabelled("Surfaces", start, end, set()), {})
+
+    def test_carried_candidates_whose_lean_files_are_gone_are_not_live(self):
+        gone = self.commit("feat: obsolete (#1)", ["TauCeti/Gone.lean"])
+        kept = self.commit("feat: kept (#2)", ["TauCeti/Kept.lean"])
+        (self.code / "TauCeti/Gone.lean").unlink()
+        tip = self.commit("chore: remove (#3)", ["TauCeti/Other.lean"])
+        self.assertEqual(plan._surviving(self.code, tip)({1: [gone], 2: [kept]}), {2})
 
     def test_a_cited_native_id_must_be_the_report_repository_s_own(self):
         from progress.native_source import history_options_from_record

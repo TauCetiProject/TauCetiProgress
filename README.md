@@ -157,8 +157,9 @@ seeing. Its label came after the window closed (a relabel, or a labeller outage)
 it only in a `Source-PR` citation that earlier readers did not look at. A PR labelled for the roadmap,
 landed at or behind the cursor, and listed in no section is carried into the next section's `prs`;
 the plan names it under `carried`, one row per commit citing it with its landing date, and `facts`
-attributes its declarations. A section carries at most 20, earliest landing first; the rest ride
-later sections. The merge gate holds a section's `prs` to the same two sources: each must be cited on
+attributes its declarations. Beyond the PRs its window already holds, a section carries at most 20:
+those with a changed Lean file still in the documented commit first, then earliest landing first; the
+rest ride later sections. The merge gate holds a section's `prs` to the same two sources: each must be cited on
 the first-parent chain of its window, or meet this carry rule. A PR that one roadmap reported and a
 relabel then moved to another is carried there too, and so appears in both.
 

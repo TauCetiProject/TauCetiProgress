@@ -173,12 +173,13 @@ class Attribution:
         if self._roadmap_labels is None:
             return {}
         groups = {}
-        for sha, key in window.first_parent_prs(self.repo_dir, f"{from_sha}..{to_sha}", **self.history):
+        rows = window.first_parent_prs(self.repo_dir, f"{from_sha}..{to_sha}", **self.history)
+        for sha, key in rows:
             if isinstance(key, int) and key not in labelled:
                 groups.setdefault(key, []).append(sha)
         pending = {key: shas for key, shas in groups.items() if key not in self._area_of}
         if pending:
-            self._label(pending)
+            self._classify(pending, rows, from_sha, to_sha)
         named = sorted(key for key in groups if self._area_of[key] == area)
         unknown = [key for key in named if key not in self._labels]
         if unknown:
@@ -204,13 +205,11 @@ class Attribution:
             oldest_sha, oldest_key = rows[-1]
             if start is not None and oldest_key in groups and window.first_parent_before(
                     self.repo_dir, oldest_sha) == window.immutable_revision(self.repo_dir, start):
-                groups[oldest_key] = groups[oldest_key] + self._run(oldest_key, self._before(start))
+                groups[oldest_key] = groups[oldest_key] + self._run(oldest_key, self._before(start), start)
             newest_sha, newest_key = rows[0]
             if self.tip and newest_key in groups and newest_sha == window.immutable_revision(self.repo_dir, end):
-                groups[newest_key] = self._run(newest_key, self._after(end)) + groups[newest_key]
-        self._label(groups)
-
-    def _label(self, groups):
+                groups[newest_key] = (self._run(newest_key, self._after(end), f"{end}..{self.tip}")
+                                      + groups[newest_key])
         commits = read_commits(self.repo_dir, [sha for shas in groups.values() for sha in shas])
         classify = _labeller().classify
         for key, shas in groups.items():
@@ -231,10 +230,19 @@ class Attribution:
             return []
         return shas
 
-    def _run(self, key, shas):
+    def _run(self, key, shas, revision):
         """The leading commits of `shas` that cite `key`, in the same order. Anything else ends the run,
         including a commit whose message does not parse or decode: it lies outside the reported range,
-        so only its message is read, one commit at a time."""
+        so only its message is read, one commit at a time. `revision` is a history holding `shas`,
+        where the report repository's own numbers are looked up."""
+        if isinstance(key, int):
+            cited = dict(window.citation_only_prs(self.repo_dir, revision, numbered=True, **self.history))
+            run = []
+            for sha in shas:
+                if cited.get(sha) != key:
+                    break
+                run.append(sha)
+            return run
         overrides = (self.history.get("migration") or window.current_migration()).commits
         run = []
         for sha in shas:

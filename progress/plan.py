@@ -444,9 +444,29 @@ def area_window(repo_dir, area_prs, from_sha, to_sha, commit_prs=(), **history):
     return [n for n in numbers if n in wanted]
 
 
-# Most pull requests one section carries from behind its cursor; the rest ride later sections.
-# On 7 Dec 2026 HeegaardFloer had 92 labelled, landed pull requests in no section.
+# Most pull requests one section carries from behind its cursor beyond those its window already
+# holds; the rest ride later sections. On 7 Dec 2026 HeegaardFloer had 92 labelled, landed pull
+# requests in no section.
 PASSED_CARRY_LIMIT = 20
+
+
+def _surviving(repo_dir, to_sha):
+    """`live` for `PassedCitations.behind`: the candidates with a Lean file they changed still in
+    `to_sha`. A section whose pull requests left nothing in the documented commit is refused by
+    `facts`, so a batch of those alone would be chosen again every round."""
+    def live(candidates):
+        from .commit_attribution import read_commits
+
+        commits = read_commits(repo_dir, [sha for shas in candidates.values() for sha in shas])
+        touched = {number: {path for sha in shas for path in commits[sha][2] if path.endswith(".lean")}
+                   for number, shas in candidates.items()}
+        paths, present = sorted(set().union(*touched.values())), set()
+        for start in range(0, len(paths), 200):
+            listed = window.git(["ls-tree", "-r", "-z", "--name-only", to_sha, "--", *paths[start:start + 200]],
+                                repo_dir)
+            present.update(path for path in listed.split("\0") if path)
+        return {number for number, changed in touched.items() if changed & present}
+    return live
 
 
 class PassedCitations:
@@ -470,14 +490,18 @@ class PassedCitations:
                           in window.citation_only_prs(self._repo_dir, self._to_sha, numbered=True,
                                                       **self._history)]
 
-    def behind(self, cursor, area_prs, reported, limit=None):
+    def behind(self, cursor, area_prs, reported, limit=None, keep=(), live=None):
         """`{pr_number: [sha, ...]}`, newest first: labelled, landed at or behind `cursor`, in no section.
 
         Every commit citing a carried PR is kept, so a later empty landing of it, behind the cursor
         or in the new window, does not hide the one that made the change. `reported` is every number
         the roadmap's sections list. Unlike a window, this does trust that list: a section claiming
-        a number only stops that number being carried. `limit` keeps the PRs that landed earliest;
-        a reader checking a section passes none, since any of them may be carried.
+        a number only stops that number being carried.
+
+        `limit` bounds the PRs carried beyond `keep`, the window's own: a PR that lands again in
+        the window keeps its earlier commits whatever the limit. Those `live` returns come first,
+        then the earliest landings. A reader checking a section passes no limit, since any of them
+        may be carried.
         """
         self._load()
         at = self._position.get(cursor)
@@ -487,10 +511,13 @@ class PassedCitations:
         for i, sha, number in self._rows:
             if i >= at and number in area_prs and number not in reported:
                 found.setdefault(number, []).append(sha)
-        if limit is not None and len(found) > limit:
+        extra = [number for number in found if number not in keep]
+        if limit is not None and len(extra) > limit:
+            alive = live({number: found[number] for number in extra}) if live else set(extra)
             # Rows are newest first, so each PR's last commit is its earliest landing.
-            keep = sorted(found, key=lambda number: self._position[found[number][-1]])[-limit:]
-            found = {number: shas for number, shas in found.items() if number in keep}
+            extra.sort(key=lambda number: (number not in alive, -self._position[found[number][-1]]))
+            dropped = set(extra[limit:])
+            found = {number: shas for number, shas in found.items() if number not in dropped}
         return found
 
 
@@ -888,7 +915,7 @@ def build_plan(
         carried = {}
         if not bootstrapped:
             carried = passed.behind(from_sha, area_prs, files.reported_prs(progress_text),
-                                    limit=PASSED_CARRY_LIMIT)
+                                    limit=PASSED_CARRY_LIMIT, keep=set(fresh), live=_surviving(code_dir, to_sha))
         if not fresh and not carried:
             skipped.append(f"{area}: nothing new since {from_sha[:7]}")
             return
@@ -946,7 +973,9 @@ def build_plan(
         if exact == histories[area]:
             break
         histories[area] = exact
-        labelled.update(exact)
+        # Rebuilt, not extended: a label the refresh found removed must stop excluding its PR.
+        labelled.clear()
+        labelled.update(number for history_ in histories.values() for number in history_)
         candidates.remove(best)
         consider(area)
         ranked, reason = choose()

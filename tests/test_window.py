@@ -470,8 +470,28 @@ def test_a_section_carries_the_earliest_landings_up_to_the_limit():
             plan.PASSED_CARRY_LIMIT = orig
         assert got["prs"] == [4, 1], got["prs"]
         # A reader checking a section applies no limit: any of them may be carried.
-        behind = plan.PassedCitations(code, shas[4]).behind(shas[3], {1: None, 2: None, 3: None}, set())
+        passed = plan.PassedCitations(code, shas[4])
+        behind = passed.behind(shas[3], {1: None, 2: None, 3: None}, set())
         assert list(behind) == [3, 2, 1], behind
+        # A candidate with nothing left in the documented commit gives way to one that has.
+        labelled = {1: None, 2: None, 3: None}
+        assert list(passed.behind(shas[3], labelled, set(), limit=1)) == [1]
+        assert list(passed.behind(shas[3], labelled, set(), limit=1, live=lambda found: {3})) == [3]
+        assert list(passed.behind(shas[3], labelled, set(), limit=2, live=lambda found: {3})) == [3, 1]
+
+
+def test_the_limit_spares_the_earlier_commits_of_a_pr_that_lands_again_in_the_window():
+    with tempfile.TemporaryDirectory() as code, tempfile.TemporaryDirectory() as roadmap:
+        shas = commit_messages(code, ["init", "feat: a (#1)", "feat: e (#5)", "feat: b (#2)", "feat: c (#3)",
+                                      "feat: b again (#2)", "feat: d (#4)"])
+        make_roadmap(roadmap, {"Curves": reported("Curves", shas[0], shas[4], [3])})
+        orig, plan.PASSED_CARRY_LIMIT = plan.PASSED_CARRY_LIMIT, 1
+        try:
+            got = plan_against(code, roadmap, shas[6], {"Curves": [1, 2, 3, 4, 5]})
+        finally:
+            plan.PASSED_CARRY_LIMIT = orig
+        assert got["prs"] == [4, 2, 1], got["prs"]
+        assert [(c["number"], c["sha"]) for c in got["carried"]] == [(2, shas[3]), (1, shas[1])], got["carried"]
 
 
 def test_a_first_report_carries_nothing():
