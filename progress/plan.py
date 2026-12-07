@@ -470,7 +470,7 @@ def _surviving(repo_dir, to_sha):
 
 
 def _reportable_carry(best, code_dir, to_sha, docs, facades, source):
-    """Move `best` to the first carry batch `facts` can attribute something to.
+    """Move `best` to the first carry batch `facts` can attribute something to; False if none can.
 
     `facts` refuses a section it can attribute nothing to, and at one documented commit the planner
     would offer that batch again every round. Only a backlog over the limit has another batch to
@@ -491,9 +491,10 @@ def _reportable_carry(best, code_dir, to_sha, docs, facades, source):
             continue
         except Exception:  # noqa: BLE001
             # Anything else is the facts stage's to report, on the batch already chosen.
-            return
-        return
-    best["carried"], best["prs"] = first  # no batch has anything: the choice stays as it was
+            return True
+        return True
+    best["carried"], best["prs"] = first
+    return best["carry_turns"] <= 1
 
 
 class PassedCitations:
@@ -868,7 +869,6 @@ def build_plan(
 
     attribution = Attribution(code_dir, all_areas, tip=tip, history=history,
                               roadmap_labels=source.content.roadmap_labels if source else gh.roadmap_labels)
-    labelled = {number for history_ in histories.values() for number in history_}
     passed = PassedCitations(code_dir, to_sha, **history)
 
     def consider(area):
@@ -936,10 +936,9 @@ def build_plan(
         if window.is_ancestor(code_dir, from_sha, to_sha):
             commit_prs = attribution.in_window(area, from_sha, to_sha)
             # A pull request merged while the labeller was not running has no label to be found by.
-            # Other roadmaps' cached histories may hold a label since removed, so a roadmap whose
-            # own history has been read in full trusts only that, and the forge for the rest.
-            known = set(area_prs) if area in refreshed else labelled
-            in_window = {**attribution.unlabelled(area, from_sha, to_sha, known), **area_prs}
+            # Only this roadmap's own history excludes one: another's may be a cached copy holding
+            # a label since removed, and the forge is asked about every pull request that counts.
+            in_window = {**attribution.unlabelled(area, from_sha, to_sha, set(area_prs)), **area_prs}
         else:
             in_window = area_prs
         if not in_window and not commit_prs:
@@ -979,8 +978,6 @@ def build_plan(
             }
         )
 
-    refreshed = set()
-    before_candidates = len(skipped)
     for area in eligible:
         consider(area)
 
@@ -1012,31 +1009,31 @@ def build_plan(
     # The cache cannot see a label added to a PR that closed before its last search, and a cursor
     # recorded past that PR's merge would leave it out of every later window. So the chosen area is
     # read in full before its window is planned, and the choice is made again if that changed it.
-    while label_cache is not None and best["area"] not in refreshed:
-        area = best["area"]
-        refreshed.add(area)
-        exact = (labels_reader.refresh(label_cache, area) if source
-                 else gh.refresh_cached_area(label_cache, area))
-        histories[area] = exact
-        # Rebuilt, not extended: a label the refresh found removed must stop excluding its PR.
-        was = set(labelled)
-        labelled.clear()
-        labelled.update(number for history_ in histories.values() for number in history_)
-        if was - labelled:
-            # A PR that left every label history may now be another roadmap's by its commit, and
-            # that roadmap's own history is unchanged, so every candidate is made again.
-            del candidates[:], skipped[before_candidates:]
-            for each in eligible:
-                consider(each)
-        else:
+    refreshed = set()
+    while True:
+        while label_cache is not None and best["area"] not in refreshed:
+            area = best["area"]
+            refreshed.add(area)
+            exact = (labels_reader.refresh(label_cache, area) if source
+                     else gh.refresh_cached_area(label_cache, area))
+            if exact == histories[area]:
+                break
+            histories[area] = exact
             candidates.remove(best)
             consider(area)
+            ranked, reason = choose()
+            best = ranked[0]
+        facades = read_area_facades(roadmap_dir, best["rel_dir"])
+        if _reportable_carry(best, code_dir, to_sha, docs, facades, source):
+            break
+        # Its backlog and cursor stay as they are; another roadmap may be due at this commit.
+        candidates.remove(best)
+        skipped.append(f"{best['area']}: nothing attributable in any batch of its carried pull requests "
+                       f"at {to_sha[:7]}")
         ranked, reason = choose()
         best = ranked[0]
     area_layers, area_readme_sha = read_area_layers(roadmap_dir, best["rel_dir"])
     sub_roadmaps = read_sub_roadmaps(roadmap_dir, best["area"], best["rel_dir"])
-    facades = read_area_facades(roadmap_dir, best["rel_dir"])
-    _reportable_carry(best, code_dir, to_sha, docs, facades, source)
 
     from .facts import required_modules
 

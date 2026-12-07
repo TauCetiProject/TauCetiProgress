@@ -238,12 +238,12 @@ def test_a_carry_batch_with_nothing_attributable_gives_way_to_one_that_has():
             tmp, cursor, tip, pr_numbers=[100], carried={gone: 100}, docs=docs_for(tip, with_beta=False)))
         for first in (0, 1):
             chosen = best(first)
-            plan._reportable_carry(chosen, tmp, tip, docs_for(tip, with_beta=False), None, None)
+            assert plan._reportable_carry(chosen, tmp, tip, docs_for(tip, with_beta=False), None, None)
             assert (chosen["prs"], chosen["carried"]) == ([101], {101: [alpha]}), (first, chosen["prs"])
-        # With nothing attributable anywhere the first choice stands.
+        # With nothing attributable anywhere the roadmap is passed over and its choice left as it was.
         batches[1] = {100: [gone]}
         chosen = best(0)
-        plan._reportable_carry(chosen, tmp, tip, docs_for(tip, with_beta=False), None, None)
+        assert not plan._reportable_carry(chosen, tmp, tip, docs_for(tip, with_beta=False), None, None)
         assert chosen["prs"] == [100], chosen["prs"]
 
 

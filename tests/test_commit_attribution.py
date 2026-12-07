@@ -318,6 +318,32 @@ class CommitAttribution(unittest.TestCase):
                                             "messageHeadline": "progress: X (2026-01-01)"}])
         self.assertEqual((got["roadmap"], got["prs"], refreshed), ("Surfaces", [12, 11, 10, 6, 5], ["Surfaces"]))
 
+    def test_a_stale_cached_label_elsewhere_does_not_keep_a_roadmap_under_the_minimum(self):
+        """Surfaces has #5 labelled and #6 by its commit; #6 is still cached for Curves. Two are needed."""
+        self.report("Curves", self.unlabelled_history())
+        cache = pathlib.Path(self.code).parent / "labels.json"
+        cached = {"Curves": {6: None}, "Surfaces": {5: None}}
+        documented = window.head_sha(self.code, "main")
+        reader = SimpleNamespace(source_commit=lambda: documented, generation="pages/test",
+                                 require_coverage=lambda paths: None, pin=lambda: {"source_commit": documented})
+        with patch.object(docs, "discover", lambda: reader), \
+                patch.object(gh, "cached_closed_prs_for_areas", lambda path, areas, **_: {a: dict(cached[a]) for a in areas}), \
+                patch.object(gh, "refresh_cached_area", lambda path, area: dict(cached[area])), \
+                patch.object(gh, "roadmap_labels", lambda numbers: {n: ["roadmap/Unknown"] if n == 8 else [] for n in numbers}):
+            got = plan.build_plan(self.roadmap, self.code, open_prs=[], ref="main", min_prs=2, label_cache=cache,
+                                  only_area="Surfaces",
+                                  commits=[{"commit": {"committedDate": "2026-01-01T00:00:00Z"},
+                                            "messageHeadline": "progress: X (2026-01-01)"}])
+        self.assertEqual(got["prs"], [6, 5])
+
+    def test_the_forge_decides_what_a_number_classified_to_the_roadmap_is(self):
+        start = self.unlabelled_history()
+        tip = window.head_sha(self.code, "main")
+        answers = {6: None, 8: ["roadmap/surfaces"]}  # an issue; the roadmap's own label, later than a cache
+        attribution = commit_attribution.Attribution(self.code, {"Curves", "Surfaces"}, tip=tip,
+                                                     roadmap_labels=lambda numbers: {n: answers[n] for n in numbers})
+        self.assertEqual(attribution.unlabelled("Surfaces", start, tip, {5}), {8: None})
+
     def test_a_classification_is_kept_for_the_commits_it_was_read_from(self):
         """Curves sees only #6's empty replay, which is no roadmap work; Surfaces also sees the change."""
         message = "feat: work (#6)\n\nRoadmap: Surfaces"

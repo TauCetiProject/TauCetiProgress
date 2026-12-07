@@ -137,7 +137,7 @@ class Attribution:
 
     def __init__(self, repo_dir, areas, *, tip=None, history=None, roadmap_labels=None):
         """`roadmap_labels(numbers)` returns `{number: roadmap label names}` for the report repository's
-        pull requests; without it `unlabelled` finds nothing."""
+        pull requests, None for a number that is not one; without it `unlabelled` finds nothing."""
         try:
             self.enabled = bool(commit_sources())
         except ProvenanceError as error:
@@ -165,9 +165,10 @@ class Attribution:
         """`{number: None}` for the report repository's pull requests in `(from_sha, to_sha]` that carry
         no roadmap label and whose merged commits name `area`, shaped like a label history.
 
-        `labelled` holds the numbers some label history already accounts for; their commits are not
-        read. A pull request with any roadmap label, `roadmap/none` and `roadmap/Unknown` included,
-        keeps what the label says, so the forge is asked only about those classified to `area`.
+        `labelled` holds the numbers the area's label history already accounts for; their commits
+        are not read. The forge is asked about each one classified to `area`. Any other roadmap
+        label, `roadmap/none` and `roadmap/Unknown` included, keeps what it says; the area's own
+        label counts (a cached history can lag it); a number that is no pull request is left out.
         A roadmap's first window is still placed by its labelled and commit-attributed work.
         """
         if self._roadmap_labels is None:
@@ -182,8 +183,10 @@ class Attribution:
         unknown = [key for key in named if key not in self._labels]
         if unknown:
             found = self._roadmap_labels(unknown)
-            self._labels.update({key: bool(found[key]) for key in unknown})
-        return {key: None for key in named if not self._labels[key]}
+            self._labels.update({key: found[key] for key in unknown})
+        own = (LABEL_PREFIX + area).casefold()
+        return {key: None for key in named
+                if self._labels[key] is not None and all(name.casefold() == own for name in self._labels[key])}
 
     def _select(self, rows, area, *, start, end):
         groups = {}

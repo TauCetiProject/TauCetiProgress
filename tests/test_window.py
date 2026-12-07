@@ -464,10 +464,11 @@ def test_a_section_carries_the_earliest_landings_up_to_the_limit():
         shas = passed_history(code)
         make_roadmap(roadmap, {"Curves": reported("Curves", shas[0], shas[3], [3])})
         orig, plan.PASSED_CARRY_LIMIT = plan.PASSED_CARRY_LIMIT, 1
+        probe, plan._reportable_carry = plan._reportable_carry, lambda *args: True  # empty commits
         try:
             got = plan_against(code, roadmap, shas[4], {"Curves": [1, 2, 3, 4]})
         finally:
-            plan.PASSED_CARRY_LIMIT = orig
+            plan.PASSED_CARRY_LIMIT, plan._reportable_carry = orig, probe
         # Two batches of one, earliest landing first; the documented commit picks which.
         assert got["prs"] == [4, [1, 2][int(shas[4][:12], 16) % 2]], got["prs"]
         # A reader checking a section applies no limit: any of them may be carried.
@@ -487,16 +488,40 @@ def test_a_section_carries_the_earliest_landings_up_to_the_limit():
         assert list(passed.behind(shas[3], labelled, set(), limit=2, turn=1)) == [3, 1]
 
 
+def test_a_roadmap_with_nothing_attributable_in_any_batch_gives_way_to_the_next():
+    """Curves is busiest but every batch of its backlog is empty for `facts`; Surfaces is planned."""
+    with tempfile.TemporaryDirectory() as code, tempfile.TemporaryDirectory() as roadmap:
+        shas = commit_messages(code, ["init", "feat: a (#1)", "feat: b (#2)", "feat: c (#3)", "feat: s (#7)",
+                                      "feat: d (#4)", "feat: t (#8)"])
+        make_roadmap(roadmap, {"Curves": reported("Curves", shas[0], shas[3], [3]),
+                               "Surfaces": reported("Surfaces", shas[0], shas[3], [3])})
+        orig, plan.PASSED_CARRY_LIMIT = plan.PASSED_CARRY_LIMIT, 1
+        probe, seen = plan._reportable_carry, []
+
+        def exhausted(best, *args):
+            seen.append(best["area"])
+            return best["area"] != "Curves"
+
+        plan._reportable_carry = exhausted
+        try:
+            got = plan_against(code, roadmap, shas[6], {"Curves": [1, 2, 3, 4], "Surfaces": [7, 8]})
+        finally:
+            plan.PASSED_CARRY_LIMIT, plan._reportable_carry = orig, probe
+        assert seen == ["Curves", "Surfaces"] and got["roadmap"] == "Surfaces" and got["prs"] == [8, 7], (seen, got["prs"])
+        assert any(note.startswith("Curves: nothing attributable") for note in got["skipped"]), got["skipped"]
+
+
 def test_the_limit_spares_the_earlier_commits_of_a_pr_that_lands_again_in_the_window():
     with tempfile.TemporaryDirectory() as code, tempfile.TemporaryDirectory() as roadmap:
         shas = commit_messages(code, ["init", "feat: a (#1)", "feat: e (#5)", "feat: b (#2)", "feat: c (#3)",
                                       "feat: b again (#2)", "feat: d (#4)"])
         make_roadmap(roadmap, {"Curves": reported("Curves", shas[0], shas[4], [3])})
         orig, plan.PASSED_CARRY_LIMIT = plan.PASSED_CARRY_LIMIT, 1
+        probe, plan._reportable_carry = plan._reportable_carry, lambda *args: True  # empty commits
         try:
             got = plan_against(code, roadmap, shas[6], {"Curves": [1, 2, 3, 4, 5]})
         finally:
-            plan.PASSED_CARRY_LIMIT = orig
+            plan.PASSED_CARRY_LIMIT, plan._reportable_carry = orig, probe
         extra, sha = [(1, shas[1]), (5, shas[2])][int(shas[6][:12], 16) % 2]
         assert sorted(got["prs"]) == sorted([4, 2, extra]), got["prs"]
         assert {(c["number"], c["sha"]) for c in got["carried"]} == {(2, shas[3]), (extra, sha)}, got["carried"]

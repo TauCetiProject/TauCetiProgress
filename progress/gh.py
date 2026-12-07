@@ -404,16 +404,21 @@ def refresh_cached_area(path, area, repo=CODE_REPO):
 
 
 def roadmap_labels(numbers, repo=CODE_REPO):
-    """`{number: [roadmap label names]}` for an explicit set of PR numbers, one request each."""
+    """`{number: [roadmap label names]}` for an explicit set of numbers, one request each; None for
+    a number that is an issue. A commit subject can end in any `(#N)`, and bors closes the pull
+    requests it lands without marking them merged, so only the issue record tells the two apart."""
     found = {}
     for n in numbers:
         try:
-            names = json.loads(_api(f"repos/{repo}/issues/{int(n)}/labels?per_page=100", jq="[.[].name]"))
-            if not isinstance(names, list) or any(not isinstance(name, str) for name in names):
-                raise ValueError("not a list of names")
-        except (ValueError, TypeError) as exc:
+            row = json.loads(_api(f"repos/{repo}/issues/{int(n)}",
+                                  jq="{pull: has(\"pull_request\"), names: [.labels[].name]}"))
+            names = row["names"]
+            if type(row["pull"]) is not bool or not isinstance(names, list) \
+                    or any(not isinstance(name, str) for name in names):
+                raise ValueError("not a pull request flag and a list of names")
+        except (ValueError, TypeError, KeyError) as exc:
             raise GhError(f"could not read the labels of PR #{n}: {exc}") from exc
-        found[n] = [name for name in names if name.startswith(ROADMAP_LABEL_PREFIX)]
+        found[n] = [name for name in names if name.startswith(ROADMAP_LABEL_PREFIX)] if row["pull"] else None
     return found
 
 
