@@ -49,6 +49,21 @@ on:
         required: false
         default: false
         type: boolean
+      hold_while_queue_busy:
+        description: >
+          Do not move `main` while the repository's merge queue holds entries, as in merge.yml. An
+          update held this way is validated but not landed; its pull request stays open for the
+          caller to offer again.
+        required: false
+        default: false
+        type: boolean
+      queue_stale_seconds:
+        description: >
+          With `hold_while_queue_busy`: a queue whose oldest entry was enqueued at least this long ago
+          is taken to be stuck for other reasons and does not hold an update back.
+        required: false
+        default: 7200
+        type: number
     secrets:
       APP_PRIVATE_KEY:
         required: true
@@ -160,6 +175,15 @@ jobs:
     if: ${{ inputs.dry_run == false && needs.validate.outputs.allowed != '' }}
     runs-on: ${{ fromJSON(inputs.runs_on) }}
     steps:
+      # The landing step sources the merge-queue reader from it, at the pinned ref.
+      - name: Check out the validator
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: TauCetiProject/TauCetiProgress
+          ref: ${{ inputs.progress_ref }}
+          path: validator
+          persist-credentials: false
+
       - name: Mint the App token
         id: token
         uses: actions/create-github-app-token@f8d387b68d61c58ab83c6c016672934102569859  # v3.0.0
@@ -174,7 +198,8 @@ jobs:
       # A compare-and-swap on the ref, as in merge.yml: `main`'s own tree with the one validated
       # blob written in, parented on the `main` it was built from, updated with force=false. The
       # verdict read `main` in two places, the file itself and the roadmap's README.md; if `main`
-      # moved, the update is rebuilt on it only while both still read the same.
+      # moved, the update is rebuilt on it only while both still read the same. With
+      # `hold_while_queue_busy` the queue is read directly before every swap, as in merge.yml.
       - name: Land the validated blob by compare-and-swap on refs/heads/main
         id: land
         env:
@@ -183,6 +208,9 @@ jobs:
           ALLOWED: ${{ needs.validate.outputs.allowed }}
           ROADMAP_DIR: ${{ needs.validate.outputs.roadmap_dir }}
           COMPLETED_DIR: ${{ needs.validate.outputs.completed_dir }}
+          HOLD_WHILE_QUEUE_BUSY: ${{ inputs.hold_while_queue_busy }}
+          QUEUE_STALE_SECONDS: ${{ inputs.queue_stale_seconds }}
+          QUEUE_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           # Re-checked here rather than trusted, because this job holds the write token.
@@ -216,6 +244,7 @@ jobs:
             echo "ASSESSMENTS.md=$file README.md=$readme"
           }
           validated="$(read_by_verdict "$validated_main")"
+          source validator/.github/scripts/merge_queue.sh
 
           base="$(gh api "repos/$REPO/commits/main" --jq .sha)"
           landed=false
@@ -239,6 +268,16 @@ jobs:
               -f message="$(printf 'assessments: %s\n\nValidated head %s against main %s.\nCloses #%s.' \
                               "$area" "$(field head_sha)" "$validated_main" "$pr")" \
               -f tree="$tree" -f parents[]="$base" --jq .sha)"
+            if [ "$HOLD_WHILE_QUEUE_BUSY" = "true" ]; then
+              if ! queue="$(queue_state)"; then
+                echo "::error title=not landed::the merge queue could not be read, so nothing was landed"
+                exit 1
+              fi
+              if [ "$queue" != idle ]; then
+                echo "::notice title=held for the merge queue::$queue; nothing was landed and #$pr stays open"
+                break
+              fi
+            fi
             if gh api -X PATCH "repos/$REPO/git/refs/heads/main" \
                  -f sha="$commit" -F force=false > /dev/null 2> update.err; then
               landed=true

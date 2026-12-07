@@ -118,6 +118,16 @@ def test_allows_a_first_file():
     assert call(old=None, changed=[{"filename": PATH, "status": "added"}])["records"]
 
 
+def test_allows_an_archived_roadmap():
+    path = f"Completed/{AREA}/ASSESSMENTS.md"
+    result = call(changed=[{"filename": path, "status": "modified"}],
+                  tree=[{"path": path, "mode": "100644", "type": "blob"}], old_path=path)
+    assert result["path"] == path and result["parent"] == "Completed" and result["records"]
+    first = call(old=None, changed=[{"filename": path, "status": "added"}],
+                 tree=[{"path": path, "mode": "100644", "type": "blob"}])
+    assert first["parent"] == "Completed"
+
+
 def test_allows_a_record_at_an_unchanged_revision():
     """Two records at the same R, landing one after the other: no new revision is needed, there is
     no interval, and no prose log has to advance."""

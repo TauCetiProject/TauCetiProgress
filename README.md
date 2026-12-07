@@ -363,11 +363,18 @@ valid as the first, so there is no interval between updates, no cursor or window
 that has to advance. What lands is the validated blob written into current `main` by
 compare-and-swap, as for reports.
 
+An update waits behind a busy merge queue, as reports do. With `hold_while_queue_busy`,
+`assess-merge.yml` reads the queue on `main` directly before every swap, through `merge.yml`'s own
+reader (`.github/scripts/merge_queue.sh`). While the queue holds an entry enqueued less than
+`queue_stale_seconds` ago (two hours by default), nothing lands and the pull request stays open to
+be offered again; an unreadable queue fails the run without landing. The caller template holds on
+every run but a dispatch by hand.
+
 `.github/scripts/collect_assess.py` gathers the facts at two pinned SHAs and
 `.github/workflows/assess-merge.yml` runs the gate and lands the file; the caller template is
 `roadmap-workflows/assess-merge.yml`, pinned like `progress-merge.yml`. The gate's decision is a
 function of collected facts and does not depend on the forge; the collector and the workflows read
-GitHub's REST API, like the report gate's.
+GitHub's API, like the report gate's.
 
 ## Trust boundary
 

@@ -64,6 +64,10 @@ jobs:
     with:
       pr: ${{ fromJSON(needs.resolve.outputs.pr) }}
       progress_ref: REPLACE_WITH_FULL_SHA
+      # Every landing outside the merge queue restarts its merge groups, so an update offered while
+      # the queue is busy waits, open, for the next offer: a push, a reopen, or a dispatch, which
+      # lands regardless.
+      hold_while_queue_busy: ${{ github.event_name != 'workflow_dispatch' }}
       # The App this repository's ruleset lists as a bypass actor, as in progress-merge.yml.
       app_id: ${{ vars.SYNC_BOT_APP_ID }}
     secrets:
