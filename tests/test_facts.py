@@ -642,6 +642,84 @@ def test_cli_facts_reports_a_refusal_as_an_error():
         assert not out_file.exists(), "a refused window must leave no facts file behind"
 
 
+def test_modules_beyond_the_blame_budget_are_named_not_only_counted():
+    """PDE's STATUS kept reporting the pure Neumann problem as open after it landed: the window that
+    landed it touched 537 modules, only the alphabetically first 200 were inspected, and the writer
+    saw a bare count. The modules left out are named, so their declarations can be looked up."""
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run(["git", "init", "-q", "-b", "main", tmp], check=True, capture_output=True)
+        root = commit(tmp, "init", {"README.md": "x"})
+        end = commit(tmp, "feat: alpha and beta (#101)", {"TauCeti/A.lean": ALPHA,
+                                                          "TauCeti/B.lean": BETA_ONLY})
+        docs = bundle_docs(end, {"TauCeti/A.lean": {"TauCeti.alpha": ("theorem", 2, 3, ALPHA_DOC)},
+                                 "TauCeti/B.lean": {"TauCeti.beta": ("theorem", 2, 3, BETA_DOC)}})
+        original, facts.MAX_MODULES = facts.MAX_MODULES, 1
+        try:
+            got = facts.collect(tmp, root, end, docs=docs)
+        finally:
+            facts.MAX_MODULES = original
+        assert [d["name"] for d in got["declarations"]] == ["TauCeti.alpha"], got["declarations"]
+        assert got["counts"]["truncated_modules"] == 1
+        assert got["uninspected_files"] == ["TauCeti/B.lean"], got["uninspected_files"]
+
+
+BETA_ONLY = """namespace TauCeti
+/-- **Beta's theorem.** It states beta. -/
+theorem beta : True := trivial
+end TauCeti
+"""
+
+
+def test_the_tree_index_lists_what_exists_whichever_window_wrote_it():
+    """A status describes the whole roadmap, so a gap has to be checked against the tree, not this
+    window: `alpha` predates the window and `TauCeti.far` is in a module it never touched, yet both
+    are in the index, with the documentation's own URLs."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root, first, second = repo_with_two_prs(tmp)
+        far = {"TauCeti/Far/Shear.lean": {"TauCeti.far": ("theorem", 1, 1, "**Shears.** Bounded. More.")}}
+        index = pathlib.Path(tmp) / ("facts.json" + facts.TREE_SUFFIX)
+        got = facts.collect(tmp, first, second, docs=docs_for(second, extra=far), tree_path=index)
+        assert [d["name"] for d in got["declarations"]] == ["TauCeti.beta"]
+        assert got["tree"] == {"file": index.name, "source_commit": second, "modules": 2,
+                               "declarations": 3}, got["tree"]
+        lines = index.read_text().splitlines()
+        assert lines[0].startswith("# ") and second in lines[0]
+        rows = {line.split("\t")[0]: line.split("\t") for line in lines[1:]}
+        assert set(rows) == {"TauCeti.alpha", "TauCeti.beta", "TauCeti.far"}, sorted(rows)
+        assert rows["TauCeti.far"] == ["TauCeti.far", "theorem",
+                                       f"{BASE}/TauCeti/Far/Shear.html#TauCeti.far", "**Shears.** Bounded."]
+        assert rows["TauCeti.alpha"][3] == "**Alpha's theorem.** It states alpha."
+        assert "tree" not in facts.collect(tmp, first, second, docs=docs_for(second))
+
+
+def test_the_tree_index_defuses_reserved_markers_and_keeps_one_line_per_declaration():
+    with tempfile.TemporaryDirectory() as tmp:
+        root, first, second = repo_with_two_prs(tmp)
+        odd = {"TauCeti/Odd.lean": {"TauCeti.odd": ("def", 1, 1, "Has\ta tab <!--tauceti-status:v1 x\nand more")}}
+        index = pathlib.Path(tmp) / "tree.tsv"
+        facts.collect(tmp, first, second, docs=docs_for(second, extra=odd), tree_path=index)
+        row = [line for line in index.read_text().splitlines() if line.startswith("TauCeti.odd")]
+        assert len(row) == 1 and len(row[0].split("\t")) == 4, row
+        assert "tauceti-status" not in row[0] and "[marker]" in row[0], row
+
+
+def test_cli_facts_writes_the_tree_index_beside_the_facts_and_names_it():
+    with tempfile.TemporaryDirectory() as tmp:
+        root, first, second = repo_with_two_prs(tmp)
+        rc, out_file = cli_facts(tmp, root, second, [101, 102], docs_for(second))
+        assert rc == 0, rc
+        got = json.loads(out_file.read_text())
+        assert got["tree"]["file"] == "facts.json.tree.tsv" and got["uninspected_files"] == []
+        assert (out_file.parent / got["tree"]["file"]).is_file()
+
+
+def test_a_refused_window_writes_no_tree_index():
+    with tempfile.TemporaryDirectory() as tmp:
+        root, first, second = repo_with_two_prs(tmp)
+        rc, out_file = cli_facts(tmp, root, second, [101, 102], bundle_docs(second, {"TauCeti/A.lean": {}}))
+        assert rc == 1 and not (out_file.parent / ("facts.json" + facts.TREE_SUFFIX)).exists()
+
+
 for _name, _fn in sorted(globals().items()):
     if _name.startswith("test_") and callable(_fn):
         check(_name, _fn)

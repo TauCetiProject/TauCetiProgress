@@ -18,7 +18,7 @@ The ground truth is assembled from two authorities, neither of which requires un
 """
 
 import os
-
+import pathlib
 import re
 
 from . import files as files_mod
@@ -44,8 +44,13 @@ MAX_EXPORT_DECLS = 120
 MAX_FACADE_MODULES = 60
 
 # Each module costs a git blame, so a window touching an enormous number of modules is capped rather
-# than left to run away. The cap is reported when it bites.
+# than left to run away. The cap is reported when it bites, and the modules beyond it are named in
+# `uninspected_files`, so the writer can look their declarations up in the tree index.
 MAX_MODULES = 200
+# The tree index: every documented declaration at the window end, one line each. Its docstrings are
+# shorter than the window's, since it is searched rather than read.
+MAX_TREE_DOC_CHARS = 160
+TREE_SUFFIX = ".tree.tsv"
 _UNSET_SOURCE = object()
 
 _BLAME_LINE_RE = re.compile(r"\A([0-9a-f]{40}) \d+ (\d+)")
@@ -252,9 +257,37 @@ def required_modules(repo_dir, from_sha, to_sha, numbers, touched=None, carried=
     return [path for path in touched if path in present]
 
 
+def write_tree_index(docs, path):
+    """Write every documented declaration of the pinned build to `path`, one tab-separated line each:
+    name, kind, canonical URL, and the first sentence of its docstring. Returns the index's summary.
+
+    The window's facts say what one window's pull requests wrote, and only for the modules within
+    the blame budget. A status snapshot describes the whole roadmap, so a claim that a target is
+    still missing has to be checked against the tree as it stands at the window end, not inferred from
+    its absence in this window or in a previous report that saw a truncated one. This is that tree, in
+    the documentation's own names and URLs, so a result found here can be named and linked exactly.
+    """
+    path = pathlib.Path(path)
+    count = 0
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as out:
+        out.write(f"# Every documented declaration of the documentation build of {docs.source_commit()}, "
+                  "by module: name, kind, URL, first docstring sentence; tab-separated\n")
+        for _module, name, info in docs.all_declarations():
+            doc = _first_sentence(" ".join(info["doc"].split()))[:MAX_TREE_DOC_CHARS]
+            doc = files_mod.RESERVED_MARKER_RE.sub("[marker]", doc)
+            out.write(f"{name}\t{info['kind']}\t{info['url']}\t{doc}\n")
+            count += 1
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(tmp, path)
+    return {"file": path.name, "source_commit": docs.source_commit(),
+            "modules": len(docs.modules), "declarations": count}
+
+
 @window.history_round
 def collect(repo_dir, from_sha, to_sha, pr_numbers=None, docs=None, documentation=None, bundle_path=None,
-            source_record=_UNSET_SOURCE, carried=None, facades=None):
+            source_record=_UNSET_SOURCE, carried=None, facades=None, tree_path=None):
     """The factual spine of a window.
 
     `to_sha` is the documented window end chosen by the plan, and `documentation` the plan's pin of
@@ -263,6 +296,8 @@ def collect(repo_dir, from_sha, to_sha, pr_numbers=None, docs=None, documentatio
     inspected. `carried` is the plan's `{sha: number}` for pull requests that landed before the
     window; their commits are attributed like the window's own. `facades` is the plan's list of the
     roadmap's declared facade modules, or None for a plan made before roadmaps could declare them.
+    `tree_path`, when given, receives the tree index of `write_tree_index`, written only once the
+    window's facts are established.
     """
     from .docs import ArtifactError, Docs, ReplanRequired
 
@@ -312,10 +347,9 @@ def collect(repo_dir, from_sha, to_sha, pr_numbers=None, docs=None, documentatio
     files = sorted({path for touched in touched_by_commit.values() for path in touched})
     required = set(required_modules(repo_dir, from_sha, docs_sha, numbers, touched=files, **history))
     docs.require_coverage(required)  # before presentation limits; no partial coverage accepted
-    truncated_modules = 0
-    if len(files) > MAX_MODULES:
-        truncated_modules = len(files) - MAX_MODULES
-        files = files[:MAX_MODULES]
+    uninspected = [path for path in files[MAX_MODULES:] if path in required]
+    truncated_modules = len(files[MAX_MODULES:])
+    files = files[:MAX_MODULES]
 
     flat = {}
     per_pr = {}
@@ -398,6 +432,7 @@ def collect(repo_dir, from_sha, to_sha, pr_numbers=None, docs=None, documentatio
             f"request(s) ({len(pr_of_commit)} merge commit(s) found, {len(files)} Lean file(s) "
             f"changed, {removed} removed by the documented commit); refusing to report the window as empty"
         )
+    tree = write_tree_index(docs, tree_path) if tree_path is not None else None
     return {
         **({"source": source_record} if source_record is not _UNSET_SOURCE else {}),
         "documentation": docs.pin(),
@@ -407,6 +442,10 @@ def collect(repo_dir, from_sha, to_sha, pr_numbers=None, docs=None, documentatio
         "prs": prs,
         "declarations": ordered,
         "files": files,
+        # Touched modules beyond the blame budget, still present at the window end: their
+        # declarations are not attributed above, and their absence there is no evidence.
+        "uninspected_files": uninspected,
+        **({} if tree is None else {"tree": tree}),
         "exports": exports,
         **({} if declared is None else {"facades": declared}),
         "counts": {
