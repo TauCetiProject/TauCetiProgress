@@ -130,6 +130,35 @@ def test_a_built_url_is_refused():
     assert fails == [], "a link to another site is not a documentation link"
 
 
+def test_a_url_found_in_the_tree_index_is_supplied():
+    """A status that closes an old gap links the result it found in the tree index, which no window's
+    facts or earlier report need mention. The index, read from beside the facts file, supplies its
+    URLs; a built URL is still refused, and the link is still looked up in the pinned build."""
+    gamma = f"{BASE}/Demo/Sub/B.html#Demo.Sub.gamma"
+    fails, *_ = run(status(link=gamma) + block("done", "partial"))
+    assert any("not copied" in f and gamma in f for f in fails), fails
+    work = pathlib.Path(tempfile.mkdtemp(dir=ROOT))
+    facts = {**FACTS, "tree": {"file": "facts.json.tree.tsv", "declarations": 1}}
+    (work / "facts.json").write_text(json.dumps(facts), encoding="utf-8")
+    (work / "facts.json.tree.tsv").write_text(
+        f"# index\nDemo.Sub.gamma\ttheorem\t{gamma}\tGamma.\n", encoding="utf-8")
+    indexed = check.tree_urls(facts, work / "facts.json")
+    assert indexed == {gamma}, indexed
+    fails, *_ = check.run_checks(plan(Z, B), facts, status(link=gamma) + block("done", "partial"),
+                                 SECTION, None, None, docs=DOCS, indexed=indexed)
+    assert fails == [], fails
+    gone = f"{BASE}/Demo/Sub/B.html#Demo.Sub.gone"
+    fails, *_ = check.run_checks(plan(Z, B), facts, status(link=gone) + block("done", "partial"),
+                                 SECTION, None, None, docs=DOCS, indexed=indexed | {gone})
+    assert any("dead documentation link" in f for f in fails), fails
+    made_up = f"{BASE}/Demo/Sub/B.html#Demo.Sub.gamma_strong"
+    fails, *_ = check.run_checks(plan(Z, B), facts, status(link=made_up) + block("done", "partial"),
+                                 SECTION, None, None, docs=DOCS, indexed=indexed)
+    assert any("not copied" in f and made_up in f for f in fails), fails
+    for name in ("../facts.json.tree.tsv", "", None):
+        assert check.tree_urls({"tree": {"file": name}}, work / "facts.json") == set(), name
+
+
 def test_a_link_destination_keeps_a_trailing_question_or_exclamation_mark():
     docs = docs_with("Demo.alpha?", "Demo.alpha!")
     for suffix in "?!":
@@ -262,6 +291,14 @@ def test_the_command_reads_the_bundle_retained_beside_the_plan_and_exits_1_on_a_
         assert rc == 1 and "FAIL: Demo Layer 1 was `partial`" in out and out.endswith("\nNOT OK\n"), out
         rc, out = command("")
         assert rc == 1 and "FAIL: missing or empty" in out, out
+        gamma = f"{BASE}/Demo/Sub/B.html#Demo.Sub.gamma"
+        assert command(status(link=gamma) + block("done", "partial"))[0] == 1
+        (work / "facts.json").write_text(json.dumps({**FACTS, "tree": {"file": "facts.json.tree.tsv"}}),
+                                         encoding="utf-8")
+        (work / "facts.json.tree.tsv").write_text(f"# index\nDemo.Sub.gamma\ttheorem\t{gamma}\tG.\n",
+                                                  encoding="utf-8")
+        rc, out = command(status(link=gamma) + block("done", "partial"))
+        assert rc == 0 and out.endswith("\nOK\n"), out
         (work / "bundle.json.gz").write_bytes(b"not the pinned bundle")
         assert command(status() + block("done", "partial"), "--no-links")[0] == 0
         # The retained bundle is gone and the site now serves another build: only a new plan helps.

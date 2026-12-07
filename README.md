@@ -90,6 +90,19 @@ rendered link would drop. Findings are printed as `FAIL:` lines and the
 exit code is 1; the writing model can run it and repair what it reports. `--no-links` skips the
 lookup in the pinned facts.
 
+### The tree index
+
+`STATUS.md` describes the whole roadmap, while the facts describe one window, and only the modules
+within the blame budget (`MAX_MODULES`) of a busy one; the modules left out are named in
+`uninspected_files`. A snapshot that judged gaps from window facts alone, and carried the previous
+snapshot's gaps forward, would keep calling a result missing for as long as the window that landed
+it was truncated. So `facts --out FILE` also writes `FILE.tree.tsv`, named under `tree` in the facts:
+every documented declaration of the pinned build, one tab-separated line each with its kind,
+canonical URL and the first sentence of its docstring. It is the whole tree at the window end
+(about 200 MB at the project's current size), and the prompt has the writer search it
+before it calls anything missing, open or not begun, including gaps carried over from the previous
+report. `check` reads it from beside the facts file and accepts its URLs as supplied.
+
 ## The window cursor is a SHA, on the docs-tracking branch
 
 A window is the half-open commit range `(from_sha, to_sha]` on TauCeti's **`docgen`** branch, where
