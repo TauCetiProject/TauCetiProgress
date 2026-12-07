@@ -301,6 +301,74 @@ for the RepresentationTheory children too, all at once, at the umbrella's next r
 the site reads sub-roadmap headers by then. Each entry can be deleted from the transcription file
 once its roadmap's report carries a header.
 
+## Section assessments
+
+A roadmap directory may also carry **`ASSESSMENTS.md`**, an append-only file of section
+assessments. Each record is an auditor's verdict on one section, at one fingerprint of its text,
+against the content repository at one revision R. `progress/assessments.py` parses, validates and
+renders it; `progress/assess_gate.py` is its publication check. Nothing in this repository writes
+or reads the file otherwise yet.
+
+```text
+<!--tauceti-assessments:v1 {"roadmap":"PowerSeries"}-->
+# Section assessments: PowerSeries
+
+An append-only record of assessments of the PowerSeries roadmap's sections, oldest first. …
+
+<!--tauceti-assessment:v1 {"at":"2026-12-06T10:00:00Z","auditor":"…","declarations":[…],"evidence":[{"kind":"credit","ref":"…"}],"fp":"ab12cd34ef56","fp_rule":1,"id":"…","mathlib":"…","revision":"…","roadmap_commit":"…","section":{"focus":"PowerSeries","id":"PowerSeries.0.1"},"verdict":"rejects"}-->
+## `PowerSeries.0.1` at `a1b2c3d`: evidence rejected
+
+The reason, at most 1,200 characters of plain text.
+```
+
+**Record keys**, all required and no others:
+
+| Key | Value |
+| --- | --- |
+| `section` | `{"focus", "id"}`, the section's key as target markers and credits name it; `focus` is this file's roadmap |
+| `fp`, `fp_rule` | the section's fingerprint (12 to 64 hex digits) and the number of the rule that computed it |
+| `roadmap_commit` | the roadmap repository commit whose section text was judged |
+| `revision` | R, the content repository commit judged against |
+| `mathlib` | the Mathlib commit R pins in its `lake-manifest.json` |
+| `verdict` | `confirms` or `rejects` (the evidence listed), `incomplete` (the section is incomplete at R), `not-assessed` |
+| `evidence` | what was judged: `{"kind": "credit", "ref": <credit record id>}` or `{"kind": "marker", "ref": "<pull request number>"}`; at least one for `confirms` and `rejects` |
+| `declarations` | the declarations reviewed, `{"name", "in": "TauCeti" or "Mathlib", "statement_sha256"?}` |
+| `auditor` | the account that made the assessment |
+| `at` | when, as `YYYY-MM-DDTHH:MM:SSZ` |
+| `id` | the SHA-256 of the record without `id`, a newline, and the reason |
+
+The header JSON is compact with sorted keys, and `<` and `>` are written as `<` and
+`>`. The reason is plain text: no HTML comment, no heading line, no control character other
+than a newline, no leading or trailing space. The file has one spelling: `parse` re-renders what
+it read and refuses the file unless that reproduces it exactly, so an unknown key, a reordered
+field, a second record with the same id, or a stray line is an error rather than something a reader
+might interpret.
+
+**The gate.** An update is a pull request from a branch `assess/<first 7 of R>/<Area>`, changing
+exactly `TauCetiRoadmap/<Area>/ASSESSMENTS.md` (or the same under `Completed/`) as a regular file,
+for a roadmap whose `README.md` is on the base branch. The file on the head must be the file on the
+base branch plus one to twenty records, and the whole file must parse. Every added record:
+
+- names the R the branch names, which is reachable from the content repository's `docgen` branch,
+  and the Mathlib commit R pins;
+- names a roadmap commit in the base branch's history;
+- names as auditor the account that opened the pull request;
+- judges no evidence that account wrote. A credit's author is the `author` of its record, read
+  from the claims repository at a commit on the credit chain of the record's own section and
+  fingerprint; a marker's author is the author of the content repository's pull request. Evidence
+  whose author cannot be read is refused.
+
+Nothing else is required. An assessment at a revision that earlier records already name is as
+valid as the first, so there is no interval between updates, no cursor or window, and no snapshot
+that has to advance. What lands is the validated blob written into current `main` by
+compare-and-swap, as for reports.
+
+`.github/scripts/collect_assess.py` gathers the facts at two pinned SHAs and
+`.github/workflows/assess-merge.yml` runs the gate and lands the file; the caller template is
+`roadmap-workflows/assess-merge.yml`, pinned like `progress-merge.yml`. The gate's decision is a
+function of collected facts and does not depend on the forge; the collector and the workflows read
+GitHub's REST API, like the report gate's.
+
 ## Trust boundary
 
 `STATUS.md` and `PROGRESS.md` are **machine-owned, and their prose is not security-validated**.

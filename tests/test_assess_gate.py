@@ -1,0 +1,377 @@
+"""Tests for the assessment gate and its collector.
+
+As for the status gate, the default expectation is refusal: every rule has a negative test, and the
+collector is run against canned API answers only.
+"""
+
+import contextlib
+import importlib.util
+import io
+import json
+import pathlib
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from progress import assess_gate, assessments  # noqa: E402
+from progress.gate import Refused, git_blob_sha  # noqa: E402
+
+failures = []
+
+
+def check(name, fn):
+    try:
+        fn()
+    except Exception as exc:  # noqa: BLE001
+        failures.append(name)
+        print(f"FAIL {name}: {type(exc).__name__}: {exc}")
+    else:
+        print(f"ok   {name}")
+
+
+def refuses(fn, needle=None):
+    try:
+        fn()
+    except Refused as exc:
+        if needle and needle not in str(exc):
+            raise AssertionError(f"refused for the wrong reason: {str(exc)!r}") from None
+        return str(exc)
+    raise AssertionError("expected a refusal, the gate ALLOWED this")
+
+
+REPO = "ExampleOrg/ExampleRoadmaps"
+AREA = "PowerSeries"
+PATH = f"TauCetiRoadmap/{AREA}/ASSESSMENTS.md"
+R = "a1b2c3d" + "0" * 33
+OTHER_R = "d4e5f60" + "0" * 33
+ROADMAP_COMMIT = "c0ffee0" + "0" * 33
+MATHLIB = "5eed5ee" + "0" * 33
+CREDIT = "cafe" * 10
+HEAD = "f" * 40
+MAIN = "9" * 40
+AUDITOR = "audit-account"
+WRITER = "writer-account"
+BRANCH = f"assess/{R[:7]}/{AREA}"
+REASON = ("The cited declarations state the restricted-series algebra and its completeness, but the "
+          "section also asks for the universal property of evaluation, which none of them proves.")
+
+
+def make_pr(**over):
+    pr = {"state": "open", "draft": False, "user": {"login": AUDITOR},
+          "base": {"ref": "main", "repo": {"full_name": REPO}},
+          "head": {"ref": BRANCH, "sha": HEAD, "repo": {"full_name": REPO}}}
+    pr.update(over)
+    return pr
+
+
+def entry(slug="PowerSeries.0.1", **over):
+    fields = dict(focus=AREA, slug=slug, fp="ab12cd34ef56", fp_rule=1, roadmap_commit=ROADMAP_COMMIT,
+                  revision=R, mathlib=MATHLIB, verdict="rejects", auditor=AUDITOR,
+                  at="2026-12-06T10:00:00Z", reason=REASON,
+                  evidence=[{"kind": "credit", "ref": CREDIT}],
+                  declarations=[{"name": "PowerSeries.Restricted.algebra", "in": "TauCeti"}])
+    fields.update(over)
+    reason = fields.pop("reason")
+    return assessments.make_record(reason=reason, **fields), reason
+
+
+def credit_fact(slug="PowerSeries.0.1", author=WRITER, **over):
+    fact = {"on_chain": True, "kind": "credit", "focus": AREA, "id": slug, "fp": "ab12cd34ef56",
+            "fp_rule": 1, "author": author}
+    fact.update(over)
+    return fact
+
+
+OLD = assessments.render_file(AREA, [entry("PowerSeries.0.9")])
+
+
+def call(new=None, old=OLD, pr=None, changed=None, tree=None, area_exists=True, old_path=PATH,
+         revision=-1, roadmap_commits=-1, evidence=-1):
+    if new is None:
+        new = (old if old is not None else assessments.new_file(AREA)) + assessments.render_record(*entry())
+    return assess_gate.decide(
+        pr=pr or make_pr(),
+        changed_files=changed if changed is not None else [{"filename": PATH, "status": "modified"}],
+        tree_entries=tree if tree is not None else [{"path": PATH, "mode": "100644", "type": "blob"}],
+        old_text=old,
+        new_bytes=new.encode() if isinstance(new, str) else new,
+        base_repo=REPO,
+        main_sha=MAIN,
+        area_exists=area_exists,
+        old_path=old_path if old is not None else None,
+        revision={"sha": R, "ref": "docgen", "reachable": True, "mathlib": MATHLIB} if revision == -1 else revision,
+        roadmap_commits={ROADMAP_COMMIT: True} if roadmap_commits == -1 else roadmap_commits,
+        evidence={f"credit:{CREDIT}": credit_fact()} if evidence == -1 else evidence,
+    )
+
+
+def test_allows_an_appended_record():
+    result = call()
+    assert result["path"] == PATH and result["parent"] == "TauCetiRoadmap" and len(result["records"]) == 1
+    new = OLD + assessments.render_record(*entry())
+    assert result["blob"] == git_blob_sha(new.encode())
+
+
+def test_allows_a_first_file():
+    assert call(old=None, changed=[{"filename": PATH, "status": "added"}])["records"]
+
+
+def test_allows_a_record_at_an_unchanged_revision():
+    """Two records at the same R, landing one after the other: no new revision is needed, there is
+    no interval, and no prose log has to advance."""
+    first = assessments.render_file(AREA, [entry()])
+    second = first + assessments.render_record(*entry(verdict="incomplete", evidence=[], at="2026-12-06T10:05:00Z"))
+    assert call(old=first, new=second)["records"]
+
+
+def test_refuses_the_wrong_path():
+    for path in (f"TauCetiRoadmap/{AREA}/STATUS.md", f"TauCetiRoadmap/{AREA}/assessments.md",
+                 f"TauCetiRoadmap/{AREA}/sub/ASSESSMENTS.md", "ASSESSMENTS.md"):
+        refuses(lambda: call(changed=[{"filename": path, "status": "modified"}]), "not an assessments file")
+    refuses(lambda: call(changed=[{"filename": f"TauCetiRoadmap/Other/ASSESSMENTS.md", "status": "modified"}]),
+            "not in the PowerSeries directory")
+    refuses(lambda: call(changed=[{"filename": PATH, "status": "modified"},
+                                  {"filename": f"Completed/{AREA}/ASSESSMENTS.md", "status": "modified"}]),
+            "exactly one file")
+    refuses(lambda: call(changed=[]), "exactly one file")
+    refuses(lambda: call(changed=[{"filename": PATH, "status": "renamed", "previous_filename": "x"}]), "status")
+    refuses(lambda: call(changed=[{"filename": PATH, "status": "removed"}]), "status")
+
+
+def test_refuses_a_rewrite_instead_of_an_append():
+    rewritten = assessments.render_file(AREA, [entry("PowerSeries.0.8"), entry()])
+    refuses(lambda: call(new=rewritten), "only ever appended")
+    refuses(lambda: call(new=OLD), "adds no record")
+
+
+def test_refuses_a_symlink_or_other_mode():
+    for mode, kind in (("120000", "blob"), ("100755", "blob"), ("160000", "commit")):
+        refuses(lambda: call(tree=[{"path": PATH, "mode": mode, "type": kind}]))
+    refuses(lambda: call(tree=[]), "no tree entry")
+
+
+def test_refuses_a_revision_not_reachable_from_docgen():
+    refuses(lambda: call(revision={"sha": R, "ref": "docgen", "reachable": False, "mathlib": MATHLIB}),
+            "not a commit reachable")
+    refuses(lambda: call(revision={"sha": R, "ref": "docgen", "mathlib": MATHLIB}), "not a commit reachable")
+    refuses(lambda: call(revision=None), "was not checked")
+    refuses(lambda: call(revision={"sha": OTHER_R, "reachable": True, "mathlib": MATHLIB}), "was not checked")
+
+
+def test_refuses_a_mathlib_pin_that_is_not_the_revisions():
+    refuses(lambda: call(revision={"sha": R, "reachable": True, "mathlib": "1" * 40}), "pins 1111111")
+    refuses(lambda: call(revision={"sha": R, "reachable": True, "mathlib": None}), "could not be read")
+
+
+def test_refuses_records_at_another_revision_than_the_branch():
+    refuses(lambda: call(new=OLD + assessments.render_record(*entry(revision=OTHER_R))),
+            "branch names revision")
+    two = OLD + assessments.render_record(*entry()) + assessments.render_record(*entry(revision=OTHER_R))
+    refuses(lambda: call(new=two), "one update judges one")
+
+
+def test_refuses_an_unknown_key():
+    rec, reason = entry()
+    forged = dict(rec, weight=1)
+    forged["id"] = assessments.record_id(forged, reason)
+    chunk = (f"\n<!--tauceti-assessment:v1 {assessments.canonical_json(forged)}-->\n"
+             f"## `PowerSeries.0.1` at `{R[:7]}`: evidence rejected\n\n{reason}\n")
+    refuses(lambda: call(new=OLD + chunk), "unknown field(s): weight")
+
+
+def test_refuses_a_duplicate_record():
+    refuses(lambda: call(new=OLD + assessments.render_record(*entry("PowerSeries.0.9"))), "more than once")
+
+
+def test_refuses_too_many_records():
+    many = "".join(assessments.render_record(*entry(f"PowerSeries.1.{n}"))
+                   for n in range(assess_gate.MAX_RECORDS + 1))
+    refuses(lambda: call(new=OLD + many), "at most 20")
+    exactly = "".join(assessments.render_record(*entry(f"PowerSeries.1.{n}", verdict="incomplete", evidence=[]))
+                      for n in range(assess_gate.MAX_RECORDS))
+    assert len(call(new=OLD + exactly, evidence={})["records"]) == assess_gate.MAX_RECORDS
+
+
+def test_refuses_an_auditor_who_wrote_the_evidence():
+    refuses(lambda: call(evidence={f"credit:{CREDIT}": credit_fact(author=AUDITOR.upper())}), "which it wrote")
+    marker = OLD + assessments.render_record(*entry(evidence=[{"kind": "marker", "ref": "4242"}]))
+    refuses(lambda: call(new=marker, evidence={"marker:4242": {"author": AUDITOR}}), "which it wrote")
+    assert call(new=marker, evidence={"marker:4242": {"author": WRITER}})["records"]
+
+
+def test_refuses_an_auditor_who_did_not_open_the_pull_request():
+    refuses(lambda: call(pr=make_pr(user={"login": WRITER})), "was opened by")
+    refuses(lambda: call(pr=make_pr(user={})), "no author")
+
+
+def test_refuses_evidence_it_cannot_check():
+    refuses(lambda: call(evidence={}), "was not found")
+    refuses(lambda: call(evidence={f"credit:{CREDIT}": credit_fact(on_chain=False)}), "not on the credit chain")
+    refuses(lambda: call(evidence={f"credit:{CREDIT}": credit_fact(fp="0" * 12)}), "not a credit of the section")
+    refuses(lambda: call(evidence={f"credit:{CREDIT}": credit_fact(kind="confirmation")}), "not a credit")
+    refuses(lambda: call(evidence={f"credit:{CREDIT}": credit_fact(author=None)}), "could not be read")
+
+
+def test_refuses_a_reserved_marker_in_the_reason():
+    rec, reason = entry()
+    bad_reason = reason + " <!--tauceti-progress:v1 {}-->"
+    body = {k: v for k, v in rec.items() if k != "id"}
+    forged = dict(body, id=assessments.record_id(body, bad_reason))
+    chunk = (f"\n<!--tauceti-assessment:v1 {assessments.canonical_json(forged)}-->\n"
+             f"## `PowerSeries.0.1` at `{R[:7]}`: evidence rejected\n\n{bad_reason}\n")
+    refuses(lambda: call(new=OLD + chunk), "reserved marker")
+
+
+def test_refuses_on_provenance_and_area():
+    refuses(lambda: call(pr=make_pr(state="closed")), "not open")
+    refuses(lambda: call(pr=make_pr(draft=True)), "draft")
+    refuses(lambda: call(pr=make_pr(base={"ref": "dev", "repo": {"full_name": REPO}})), "base branch")
+    refuses(lambda: call(pr=make_pr(head={"ref": f"progress/{R[:7]}-{R[:7]}/{AREA}", "sha": HEAD})),
+            "not an assessment branch")
+    refuses(lambda: call(area_exists=False), "not a roadmap")
+    refuses(lambda: call(old_path=f"Completed/{AREA}/ASSESSMENTS.md"), "was read from")
+    refuses(lambda: call(roadmap_commits={ROADMAP_COMMIT: False}), "base branch's history")
+    refuses(lambda: call(new=b"\xff\xfe"), "UTF-8")
+
+
+def test_main_reads_a_bundle_and_reports():
+    new = OLD + assessments.render_record(*entry())
+    bundle = {"pr": make_pr(), "changed_files": [{"filename": PATH, "status": "modified"}],
+              "tree_entries": [{"path": PATH, "mode": "100644", "type": "blob"}],
+              "old_text": OLD, "old_path": PATH, "new_text": new, "base_repo": REPO, "main_sha": MAIN,
+              "area_exists": True, "revision": {"sha": R, "reachable": True, "mathlib": MATHLIB},
+              "roadmap_commits": {ROADMAP_COMMIT: True}, "evidence": {f"credit:{CREDIT}": credit_fact()}}
+    for over, rc, prefix in (({}, 0, "ALLOWED: "), ({"evidence": {}}, assess_gate.EX_REFUSED, "REFUSED: ")):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_path, result_path = pathlib.Path(tmp, "bundle.json"), pathlib.Path(tmp, "result.json")
+            bundle_path.write_text(json.dumps(dict(bundle, **over)))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                got = assess_gate.main(["--bundle", str(bundle_path), "--result", str(result_path)])
+            assert got == rc and out.getvalue().startswith(prefix), (got, out.getvalue())
+            if rc == 0:
+                result = json.loads(result_path.read_text())
+                assert result == {"area": AREA, "parent": "TauCetiRoadmap", "path": PATH, "head_sha": HEAD,
+                                  "main_sha": MAIN, "blob": git_blob_sha(new.encode())}
+            else:
+                assert not result_path.exists()
+
+
+# ----- the collector, against canned API answers ------------------------------------------------
+
+_spec = importlib.util.spec_from_file_location("collect_assess", ROOT / ".github" / "scripts" / "collect_assess.py")
+collect_assess = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(collect_assess)
+collect = collect_assess.collect
+
+
+@contextlib.contextmanager
+def fake_api(responses, statuses, files_at=None):
+    """`gh_api` from `responses` (a missing path is a 404), `compare_status` from `statuses`."""
+    saved = (collect.gh_api, collect.compare_status, collect.file_at, collect.rev_parse)
+
+    def gh_api(path):
+        if path not in responses:
+            raise collect.CollectError(f"gh api {path} failed: HTTP 404: Not Found")
+        if isinstance(responses[path], BaseException):
+            raise responses[path]
+        return responses[path]
+
+    collect.gh_api = gh_api
+    collect.compare_status = lambda repo, base, head: statuses.get((repo, base, head))
+    collect.file_at = lambda repo, ref, path: (files_at or {}).get((repo, ref, path))
+    collect.rev_parse = lambda repo, ref: "7" * 40
+    try:
+        yield
+    finally:
+        collect.gh_api, collect.compare_status, collect.file_at, collect.rev_parse = saved
+
+
+CLAIMS = "ExampleOrg/claims"
+CODE = "ExampleOrg/Library"
+CREDIT_REF = f"repos/{CLAIMS}/git/ref/tauceti-credits/v1/{AREA}/PowerSeries.0.1/1/ab12cd34ef56"
+TIP = "8" * 40
+
+
+def test_collector_reads_credit_authors_only_from_the_credit_chain():
+    message = json.dumps({"kind": "credit", "focus": AREA, "id": "PowerSeries.0.1", "fp": "ab12cd34ef56",
+                          "fp_rule": 1, "author": WRITER})
+    responses = {CREDIT_REF: {"object": {"sha": TIP}},
+                 f"repos/{CLAIMS}/git/commits/{CREDIT}": {"message": message}}
+    rec = entry()[0]
+    with fake_api(responses, {(CLAIMS, CREDIT, TIP): "ahead"}):
+        assert collect_assess.credit_fact(rec, CREDIT, CLAIMS) == credit_fact()
+    with fake_api(responses, {(CLAIMS, CREDIT, TIP): "diverged"}):
+        assert collect_assess.credit_fact(rec, CREDIT, CLAIMS) == {"on_chain": False}
+    with fake_api({}, {}):
+        assert collect_assess.credit_fact(rec, CREDIT, CLAIMS) == {"on_chain": False}
+    with fake_api({CREDIT_REF: collect.CollectError("gh api failed: HTTP 502")}, {}):
+        try:
+            collect_assess.credit_fact(rec, CREDIT, CLAIMS)
+        except collect.CollectError:
+            pass
+        else:
+            raise AssertionError("a failed read must crash, not read as an absent credit")
+
+
+def test_collector_resolves_revision_pin_and_markers():
+    manifest = json.dumps({"packages": [{"name": "batteries", "rev": "1" * 40},
+                                        {"name": "mathlib", "rev": MATHLIB}]})
+    marker = entry(evidence=[{"kind": "marker", "ref": "4242"}])
+    added = [entry(), marker]
+    responses = {CREDIT_REF: {"object": {"sha": TIP}},
+                 f"repos/{CLAIMS}/git/commits/{CREDIT}": {"message": json.dumps({"kind": "credit", "author": WRITER})},
+                 f"repos/{CODE}/pulls/4242": {"user": {"login": WRITER}}}
+    statuses = {(CODE, R, "7" * 40): "ahead", (REPO, ROADMAP_COMMIT, MAIN): "identical",
+                (CLAIMS, CREDIT, TIP): "identical"}
+    with fake_api(responses, statuses, {(CODE, R, "lake-manifest.json"): manifest}):
+        revision, commits, evidence = collect_assess.facts_for(added, REPO, MAIN, CLAIMS, CODE)
+    assert revision == {"sha": R, "ref": "docgen", "ref_sha": "7" * 40, "reachable": True, "mathlib": MATHLIB}
+    assert commits == {ROADMAP_COMMIT: True}
+    assert evidence["marker:4242"] == {"author": WRITER}
+    assert evidence[f"credit:{CREDIT}"]["author"] == WRITER
+    with fake_api({}, {}, {}):
+        revision, commits, evidence = collect_assess.facts_for(added, REPO, MAIN, CLAIMS, CODE)
+    assert revision["reachable"] is False and revision["mathlib"] is None
+    assert commits == {ROADMAP_COMMIT: False} and evidence["marker:4242"] is None
+
+
+# ----- the workflows ----------------------------------------------------------------------------
+
+
+def test_workflows_are_pinned_and_their_scripts_parse():
+    import re
+    import subprocess
+
+    for path in (ROOT / ".github/workflows/assess-merge.yml", ROOT / "roadmap-workflows/assess-merge.yml"):
+        lines = path.read_text(encoding="utf-8").split("\n")
+        for line in lines:
+            m = re.search(r"uses: (\S+)", line)
+            if m and "@" in m.group(1):
+                ref = m.group(1).rsplit("@", 1)[1]
+                assert re.fullmatch(r"[0-9a-f]{40}|REPLACE_WITH_FULL_SHA", ref), line
+        for i, line in enumerate(lines):
+            if line.strip() != "run: |":
+                continue
+            indent = len(line) - len(line.lstrip()) + 2
+            body = []
+            for nxt in lines[i + 1:]:
+                if nxt.strip() and len(nxt) - len(nxt.lstrip()) < indent:
+                    break
+                body.append(nxt[indent:])
+            script = re.sub(r"\$\{\{[^}]*\}\}", "X", "\n".join(body))
+            proc = subprocess.run(["bash", "-n"], input=script, capture_output=True, text=True)
+            assert proc.returncode == 0, f"{path.name}:{i + 1}: {proc.stderr}"
+
+
+for _name, _fn in sorted(globals().items()):
+    if _name.startswith("test_") and callable(_fn):
+        check(_name, _fn)
+
+print()
+if failures:
+    print(f"{len(failures)} failure(s): {', '.join(failures)}")
+    sys.exit(1)
+print("all tests passed")

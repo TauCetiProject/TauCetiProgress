@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""Fetch everything the assessment gate needs into one JSON bundle, using only read-only tokens.
+
+The counterpart of `collect.py` for `progress.assess_gate`, with the same discipline: the head and
+`main` are each read once, and every later request names one of those two SHAs, so the bytes judged
+are the bytes that land. It reuses `collect.py`'s readers.
+
+Beyond the diff it answers four questions about the records the pull request adds:
+
+* is their revision R reachable from the content repository's `docgen` branch, and what Mathlib
+  revision does R's `lake-manifest.json` pin?
+* is each roadmap commit they name in the base branch's history?
+* for each credit they cite: is it on the credit chain of the record's section and fingerprint in
+  the claims repository, and who wrote it?
+* for each target marker they cite: who opened the content repository's pull request?
+
+Run as: collect_assess.py --repo O/R --pr N --out bundle.json [--claims-repo O/R]
+"""
+
+import os
+
+from tauceti_tools.project import bootstrap
+
+bootstrap()
+
+import argparse  # noqa: E402
+import datetime  # noqa: E402
+import json  # noqa: E402
+import pathlib  # noqa: E402
+import sys  # noqa: E402
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+import collect  # noqa: E402
+from collect import CODE_REF, CODE_REPO, CollectError  # noqa: E402
+from progress import assess_gate, assessments, files  # noqa: E402
+
+CLAIMS_REPO = os.environ.get("TAUCETI_CLAIMS_REPO", "TauCetiProject/tauceti-claims")
+CREDIT_NS = "refs/tauceti-credits/v1"
+
+
+def reachable(repo, sha, tip):
+    """Whether `sha` is `tip` or an ancestor of it. A 404 (no such commit) is False."""
+    return collect.compare_status(repo, sha, tip) in ("ahead", "identical")
+
+
+def mathlib_pin(repo, sha):
+    """The `rev` of the `mathlib` package in `lake-manifest.json` at `sha`, or None."""
+    text = collect.file_at(repo, sha, "lake-manifest.json")
+    try:
+        manifest = json.loads(text or "")
+    except json.JSONDecodeError:
+        return None
+    packages = manifest.get("packages") if isinstance(manifest, dict) else None
+    for package in packages if isinstance(packages, list) else []:
+        if isinstance(package, dict) and package.get("name") == "mathlib":
+            rev = package.get("rev")
+            return rev if isinstance(rev, str) else None
+    return None
+
+
+def resolve_revision(revision, repo=CODE_REPO, ref=CODE_REF):
+    tip = collect.rev_parse(repo, ref)
+    if tip is None:
+        return {"sha": revision, "ref": ref, "ref_sha": None, "reachable": False, "mathlib": None}
+    ok = reachable(repo, revision, tip)
+    return {"sha": revision, "ref": ref, "ref_sha": tip, "reachable": ok,
+            "mathlib": mathlib_pin(repo, revision) if ok else None}
+
+
+def api_or_none(path):
+    """`collect.gh_api`, with a 404 as None: an absent ref or pull request is a finding the gate
+    refuses on, while any other failure must crash rather than read as one."""
+    try:
+        return collect.gh_api(path)
+    except CollectError as exc:
+        if "Not Found" in str(exc) or "404" in str(exc):
+            return None
+        raise
+
+
+def credit_fact(record, oid, claims_repo=CLAIMS_REPO):
+    """What the claims repository says about credit `oid` cited by `record`."""
+    section = record["section"]
+    ref = f"{CREDIT_NS}/{section['focus']}/{section['id']}/{record['fp_rule']}/{record['fp']}"
+    tip = api_or_none(f"repos/{claims_repo}/git/ref/{ref.removeprefix('refs/')}")
+    tip_sha = ((tip or {}).get("object") or {}).get("sha") or ""
+    # The commit API also serves objects that only a fork holds, so the chain is what vouches for it.
+    if not tip_sha or not reachable(claims_repo, oid, tip_sha):
+        return {"on_chain": False}
+    commit = collect.gh_api(f"repos/{claims_repo}/git/commits/{oid}")
+    try:
+        data = json.loads(commit.get("message") or "")
+    except json.JSONDecodeError:
+        return {"on_chain": True}
+    if not isinstance(data, dict):
+        return {"on_chain": True}
+    return {"on_chain": True, "kind": data.get("kind"), "focus": data.get("focus"),
+            "id": data.get("id"), "fp": data.get("fp"), "fp_rule": data.get("fp_rule"),
+            "author": data.get("author")}
+
+
+def marker_fact(number, repo=CODE_REPO):
+    pull = api_or_none(f"repos/{repo}/pulls/{number}")
+    if pull is None:
+        return None
+    return {"author": (pull.get("user") or {}).get("login")}
+
+
+def facts_for(added, base_repo, main_sha, claims_repo=CLAIMS_REPO, code_repo=CODE_REPO):
+    """The revision, roadmap-commit and evidence facts for the records an update adds."""
+    revisions = {r["revision"] for r, _ in added}
+    revision = resolve_revision(revisions.pop(), repo=code_repo) if len(revisions) == 1 else None
+    roadmap_commits = {sha: reachable(base_repo, sha, main_sha)
+                       for sha in sorted({r["roadmap_commit"] for r, _ in added})}
+    evidence = {}
+    for record, _ in added:
+        for item in record["evidence"]:
+            key = assess_gate.evidence_key(item)
+            if key in evidence:
+                continue
+            if item["kind"] == "credit":
+                evidence[key] = credit_fact(record, item["ref"], claims_repo)
+            else:
+                evidence[key] = marker_fact(item["ref"], code_repo)
+    return revision, roadmap_commits, evidence
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--repo", required=True)
+    ap.add_argument("--pr", required=True, type=int)
+    ap.add_argument("--base-branch", default="main")
+    ap.add_argument("--claims-repo", default=CLAIMS_REPO)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--head-out")
+    args = ap.parse_args(argv)
+
+    pr = collect.gh_api(f"repos/{args.repo}/pulls/{args.pr}")
+    head_sha = ((pr.get("head") or {}).get("sha")) or ""
+    if not head_sha:
+        raise CollectError("pull request has no head sha")
+    if args.head_out:
+        pathlib.Path(args.head_out).write_text(head_sha + "\n", encoding="utf-8")
+    main_sha = collect.gh_api(f"repos/{args.repo}/commits/{args.base_branch}").get("sha") or ""
+    if not main_sha:
+        raise CollectError(f"could not resolve {args.base_branch}")
+    m = assess_gate.BRANCH_RE.match((pr.get("head") or {}).get("ref") or "")
+    area = m.group(2) if m else ""
+
+    cmp_data = collect.gh_api(
+        f"repos/{args.repo}/compare/{main_sha}...{head_sha}?per_page={collect.MAX_COMPARE_FILES}")
+    changed = cmp_data.get("files") or []
+    if len(changed) >= collect.MAX_COMPARE_FILES:
+        raise CollectError(f"{len(changed)} files changed; the comparison may be truncated")
+    tree = collect.gh_api(f"repos/{args.repo}/git/trees/{head_sha}?recursive=1")
+    if tree.get("truncated"):
+        raise CollectError("the head tree was truncated; modes cannot be confirmed")
+    paths = [f.get("filename") or "" for f in changed if assess_gate.PATH_RE.match(f.get("filename") or "")]
+    tree_entries = [
+        {"path": e.get("path"), "mode": e.get("mode"), "type": e.get("type"), "sha": e.get("sha")}
+        for e in tree.get("tree") or [] if e.get("path") in paths
+    ]
+
+    new_text = old_text = old_path = None
+    area_exists = False
+    revision = None
+    roadmap_commits, evidence = {}, {}
+    if area and len(paths) == 1 and len(changed) == 1:
+        path = paths[0]
+        parent = assess_gate.PATH_RE.match(path).group(1)
+        new_text = collect.blob_text(args.repo, changed[0].get("sha"))
+        old_path = path
+        old_text = collect.file_at(args.repo, main_sha, path)
+        area_exists = collect.file_at(args.repo, main_sha, f"{parent}/{area}/README.md") is not None
+        try:
+            added = assessments.appended(area, old_text, new_text)
+        except files.FormatError:
+            added = []  # The gate says why; there is nothing to look up for a file it refuses.
+        if added and len(added) <= assess_gate.MAX_RECORDS:
+            revision, roadmap_commits, evidence = facts_for(added, args.repo, main_sha, args.claims_repo)
+
+    bundle = {
+        "base_repo": args.repo,
+        "pr": pr,
+        "area": area,
+        "head_sha": head_sha,
+        "main_sha": main_sha,
+        "changed_files": changed,
+        "tree_entries": tree_entries,
+        "old_text": old_text,
+        "old_path": old_path,
+        "new_text": new_text or "",
+        "area_exists": area_exists,
+        "revision": revision,
+        "roadmap_commits": roadmap_commits,
+        "evidence": evidence,
+        "collected_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    }
+    pathlib.Path(args.out).write_text(json.dumps(bundle, indent=2), encoding="utf-8")
+    print(f"collected: area={area or '(none)'} head={head_sha[:7]} main={main_sha[:7]} files={len(changed)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
