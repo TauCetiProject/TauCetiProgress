@@ -89,6 +89,7 @@ class RetryClassification(unittest.TestCase):
             ("fork discovery", lambda: forks.discover(gh.gh, "one/Project")),
             ("roadmap commits", gh.recent_roadmap_commits),
             ("PR details", lambda: gh.pr_details([12])),
+            ("roadmap labels", lambda: gh.roadmap_labels([12])),
             ("open progress PRs", gh.open_progress_prs),
             ("push permission on repo named graphql", lambda: apply.push_target(pathlib.Path("/unused"), repo="one/graphql")),
         ]

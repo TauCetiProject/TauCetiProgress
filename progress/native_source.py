@@ -161,6 +161,20 @@ class NativeRepository:
             query = urlencode([("state", "all"), *[("labels", str(n)) for n in label_ids[offset : offset + 50]]])
             yield from self.api.pages(self.path + "/pulls?" + query, counted=True)
 
+    def roadmap_labels(self, numbers):
+        """`{number: [roadmap label names]}` for an explicit set of PR numbers, one request each."""
+        self._check_binding()
+        found = {}
+        for number in numbers:
+            raw = self.api.pull(self.repository, _number(number, "PR number")).get("labels") or []
+            if not isinstance(raw, list) or any(
+                not isinstance(label, dict) or not isinstance(label.get("name"), str) for label in raw
+            ):
+                raise Incomplete("Progress PR labels are unavailable")
+            found[number] = [label["name"] for label in raw if label["name"].casefold().startswith("roadmap/")]
+        self.revalidate()
+        return found
+
     def pr_details(self, numbers):
         self._check_binding()
         result = []

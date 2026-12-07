@@ -339,6 +339,14 @@ class NativePlanning(unittest.TestCase):
         with self.assertRaises(Incomplete):
             self.content.pr_details([7])
 
+    def test_roadmap_labels_are_read_per_pull_request_and_unreadable_ones_refuse(self):
+        self.closed = [{**self.row(7), "labels": [{"name": "Roadmap/Area"}, {"name": "ready"}]},
+                       {**self.row(8), "labels": None}]
+        self.assertEqual(self.content.roadmap_labels([7, 8]), {7: ["Roadmap/Area"], 8: []})
+        self.closed[1]["labels"] = [{"id": 3}]
+        with self.assertRaises(Incomplete):
+            self.content.roadmap_labels([8])
+
     def test_unavailable_or_partial_history_never_becomes_empty(self):
         self.failures["repos/team/Code/pulls"] = 403
         with self.assertRaises(ForgeError):

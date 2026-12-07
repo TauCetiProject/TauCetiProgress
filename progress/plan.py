@@ -793,13 +793,15 @@ def build_plan(
     # against every roadmap so that a pull request naming another area is not credited here.
     from .commit_attribution import Attribution
 
-    attribution = Attribution(code_dir, all_areas, tip=tip, history=history)
+    attribution = Attribution(code_dir, all_areas, tip=tip, history=history,
+                              roadmap_labels=source.content.roadmap_labels if source else gh.roadmap_labels)
+    labelled = {number for history_ in histories.values() for number in history_}
     passed = PassedCitations(code_dir, to_sha, **history)
 
     def consider(area):
         rel_dir, status_text, progress_text, from_sha = eligible[area]
         area_prs = histories[area]
-        if not area_prs and not attribution.enabled:
+        if not area_prs and not attribution.enabled and from_sha is None:
             skipped.append(f"{area}: no merged PRs yet")
             return
 
@@ -857,12 +859,17 @@ def build_plan(
         # The failure it guarded against is a PR appearing in two reports after someone changed its
         # label. That is cosmetic. Silently unreportable history is not, so the trade goes the other
         # way.
-        commit_prs = (attribution.in_window(area, from_sha, to_sha)
-                      if window.is_ancestor(code_dir, from_sha, to_sha) else {})
-        if not area_prs and not commit_prs:
+        commit_prs = {}
+        if window.is_ancestor(code_dir, from_sha, to_sha):
+            commit_prs = attribution.in_window(area, from_sha, to_sha)
+            # A pull request merged while the labeller was not running has no label to be found by.
+            in_window = {**attribution.unlabelled(area, from_sha, to_sha, labelled), **area_prs}
+        else:
+            in_window = area_prs
+        if not in_window and not commit_prs:
             skipped.append(f"{area}: no merged PRs yet")
             return
-        fresh = area_window(code_dir, area_prs, from_sha, to_sha, commit_prs, **history)
+        fresh = area_window(code_dir, in_window, from_sha, to_sha, commit_prs, **history)
         # The one exception to the window being the only authority: work an earlier reader could
         # not see. It rides in this section's `prs`, since the cursor cannot go back for it.
         carried = {}
@@ -925,6 +932,7 @@ def build_plan(
         if exact == histories[area]:
             break
         histories[area] = exact
+        labelled.update(exact)
         candidates.remove(best)
         consider(area)
         ranked, reason = choose()

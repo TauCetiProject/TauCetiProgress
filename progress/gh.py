@@ -403,6 +403,20 @@ def refresh_cached_area(path, area, repo=CODE_REPO):
     return label_cache.refresh(path, area, _LabelReader(repo, None), f"github:{repo}")
 
 
+def roadmap_labels(numbers, repo=CODE_REPO):
+    """`{number: [roadmap label names]}` for an explicit set of PR numbers, one request each."""
+    found = {}
+    for n in numbers:
+        try:
+            names = json.loads(_api(f"repos/{repo}/issues/{int(n)}/labels?per_page=100", jq="[.[].name]"))
+            if not isinstance(names, list) or any(not isinstance(name, str) for name in names):
+                raise ValueError("not a list of names")
+        except (ValueError, TypeError) as exc:
+            raise GhError(f"could not read the labels of PR #{n}: {exc}") from exc
+        found[n] = [name for name in names if name.startswith(ROADMAP_LABEL_PREFIX)]
+    return found
+
+
 def pr_details(numbers, repo=CODE_REPO):
     """`[{number, title, body, merged_at, url}]` for an explicit set of PR numbers.
 

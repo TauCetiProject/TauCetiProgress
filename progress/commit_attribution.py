@@ -5,6 +5,10 @@ A pull request landed from a commit-attributed source (`provenance.commit_source
 it. Its mainline commit holds the description the labeller reads, and that commit's first-parent
 diff is the pull request's diff, so the labeller's own `classify` runs on them here. The result is the
 label the pull request would have received, read from Git alone.
+
+The report repository's own pull requests are attributed by their labels. One that was merged with
+no roadmap label at all (the labeller was not running while it was open) is classified the same way,
+by `Attribution.unlabelled`, once the forge confirms that it carries none.
 """
 
 import functools
@@ -131,7 +135,9 @@ class Attribution:
     is empty. Each pull request is classified once a round, however many windows it falls in.
     """
 
-    def __init__(self, repo_dir, areas, *, tip=None, history=None):
+    def __init__(self, repo_dir, areas, *, tip=None, history=None, roadmap_labels=None):
+        """`roadmap_labels(numbers)` returns `{number: roadmap label names}` for the report repository's
+        pull requests; without it `unlabelled` finds nothing."""
         try:
             self.enabled = bool(commit_sources())
         except ProvenanceError as error:
@@ -139,6 +145,7 @@ class Attribution:
         self.repo_dir, self.areas, self.tip = repo_dir, set(areas), tip
         self.history = dict(history or {})
         self._area_of = {}
+        self._roadmap_labels, self._labels = roadmap_labels, {}
 
     def in_window(self, area, from_sha, to_sha):
         """`{key: earliest commit}` for the area's commit-attributed pull requests in `(from_sha, to_sha]`."""
@@ -153,6 +160,31 @@ class Attribution:
             return {}
         rows = window.first_parent_prs(self.repo_dir, upto, **self.history)
         return self._select(rows, area, start=None, end=upto)
+
+    def unlabelled(self, area, from_sha, to_sha, labelled):
+        """`{number: None}` for the report repository's pull requests in `(from_sha, to_sha]` that carry
+        no roadmap label and whose merged commits name `area`, shaped like a label history.
+
+        `labelled` holds the numbers some label history already accounts for; their commits are not
+        read. A pull request with any roadmap label, `roadmap/none` and `roadmap/Unknown` included,
+        keeps what the label says, so the forge is asked only about those classified to `area`.
+        A roadmap's first window is still placed by its labelled and commit-attributed work.
+        """
+        if self._roadmap_labels is None:
+            return {}
+        groups = {}
+        for sha, key in window.first_parent_prs(self.repo_dir, f"{from_sha}..{to_sha}", **self.history):
+            if isinstance(key, int) and key not in labelled:
+                groups.setdefault(key, []).append(sha)
+        pending = {key: shas for key, shas in groups.items() if key not in self._area_of}
+        if pending:
+            self._label(pending)
+        named = sorted(key for key in groups if self._area_of[key] == area)
+        unknown = [key for key in named if key not in self._labels]
+        if unknown:
+            found = self._roadmap_labels(unknown)
+            self._labels.update({key: bool(found[key]) for key in unknown})
+        return {key: None for key in named if not self._labels[key]}
 
     def _select(self, rows, area, *, start, end):
         groups = {}
@@ -176,6 +208,9 @@ class Attribution:
             newest_sha, newest_key = rows[0]
             if self.tip and newest_key in groups and newest_sha == window.immutable_revision(self.repo_dir, end):
                 groups[newest_key] = self._run(newest_key, self._after(end)) + groups[newest_key]
+        self._label(groups)
+
+    def _label(self, groups):
         commits = read_commits(self.repo_dir, [sha for shas in groups.values() for sha in shas])
         classify = _labeller().classify
         for key, shas in groups.items():

@@ -146,6 +146,12 @@ closed PRs: bors squash merges close PRs without setting GitHub's merged flag, w
 also appear in the closed query. Only PR numbers found on the first-parent history enter a report,
 so closing a PR without landing it does not count as progress.
 
+A PR that merged with no `roadmap/` label at all (the labeller was not running while it was open) is
+attributed by its merged commit instead: the labeller's own `classify` reads the commit message and
+paths, and the forge is asked to confirm that the PR carries no roadmap label. Any roadmap label,
+`roadmap/none` and `roadmap/Unknown` included, is kept as the answer. This applies inside a window;
+a roadmap's first window is still placed by its labelled work.
+
 One kind of PR enters a report from outside its window. A mainline commit that names its PR only in a
 `Source-PR` citation was invisible to readers that looked at subjects alone, and reports written by
 them moved the cursor past it. A PR labelled for the roadmap, landed by such a commit at or behind

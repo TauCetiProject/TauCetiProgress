@@ -205,6 +205,46 @@ class CommitAttribution(unittest.TestCase):
         self.assertEqual(commit_attribution.Attribution(self.code, {"Surfaces"}, tip=middle)
                          .in_window("Surfaces", self.initial, window.first_parent_before(self.code, middle)), {})
 
+    def unlabelled_history(self):
+        """A reported roadmap, then five pull requests of the report repository; only #5 is in a label history."""
+        start = self.commit("feat: reported (#1)", ["TauCeti/Old.lean"])
+        self.report("Surfaces", start)
+        self.commit("feat: labelled (#5)", ["TauCeti/A.lean"])
+        self.commit("feat: unlabelled (#6)\n\nRoadmap: Surfaces", ["TauCeti/B.lean"])
+        self.commit("feat: another roadmap (#7)\n\nRoadmap: Curves", ["TauCeti/C.lean"])
+        self.commit("feat: labelled unknown (#8)\n\nRoadmap: Surfaces", ["TauCeti/D.lean"])
+        self.commit("chore: tooling (#9)\n\nRoadmap: Surfaces", ["scripts/tool.py"])
+        return start
+
+    def test_a_pull_request_merged_without_a_roadmap_label_is_attributed_by_its_commit(self):
+        start = self.unlabelled_history()
+        asked = []
+
+        def roadmap_labels(numbers):
+            asked.extend(numbers)
+            return {number: ["roadmap/Unknown"] if number == 8 else [] for number in numbers}
+
+        for sources in (SOURCE, ""):
+            with self.subTest(sources=sources), patch.dict(os.environ, {COMMIT_SOURCES_ENV: sources}), \
+                    patch.object(gh, "roadmap_labels", roadmap_labels):
+                del asked[:]
+                got = self.plan({"Surfaces": [5]}, "Surfaces")
+                self.assertEqual((got["prs"], got["from_sha"]), ([6, 5], start))
+                # The forge is asked only about pull requests whose commits name this roadmap.
+                self.assertEqual(asked, [6, 8])
+                # A roadmap with a cursor and no labelled pull request at all is still planned.
+                self.assertEqual(self.plan({}, "Surfaces")["prs"], [6])
+
+    def test_unlabelled_pull_requests_do_not_place_a_first_window(self):
+        self.unlabelled_history()
+        (self.roadmap / "TauCetiRoadmap/Surfaces/PROGRESS.md").unlink()
+        with patch.object(gh, "roadmap_labels", lambda numbers: {number: [] for number in numbers}):
+            got = self.plan({"Surfaces": [8]}, "Surfaces")
+        self.assertEqual(got["prs"], [8])
+        with patch.object(gh, "roadmap_labels", side_effect=gh.GhError("unreadable")), \
+                self.assertRaises(gh.GhError):
+            self.plan({"Surfaces": [5]}, "Surfaces")
+
     def test_a_cited_native_id_must_be_the_report_repository_s_own(self):
         from progress.native_source import history_options_from_record
         from progress.provenance import MigrationMap
