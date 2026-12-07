@@ -205,11 +205,10 @@ class Attribution:
             oldest_sha, oldest_key = rows[-1]
             if start is not None and oldest_key in groups and window.first_parent_before(
                     self.repo_dir, oldest_sha) == window.immutable_revision(self.repo_dir, start):
-                groups[oldest_key] = groups[oldest_key] + self._run(oldest_key, self._before(start), start)
+                groups[oldest_key] = groups[oldest_key] + self._run(oldest_key, self._before(start))
             newest_sha, newest_key = rows[0]
             if self.tip and newest_key in groups and newest_sha == window.immutable_revision(self.repo_dir, end):
-                groups[newest_key] = (self._run(newest_key, self._after(end), f"{end}..{self.tip}")
-                                      + groups[newest_key])
+                groups[newest_key] = self._run(newest_key, self._after(end)) + groups[newest_key]
         commits = read_commits(self.repo_dir, [sha for shas in groups.values() for sha in shas])
         classify = _labeller().classify
         for key, shas in groups.items():
@@ -230,16 +229,21 @@ class Attribution:
             return []
         return shas
 
-    def _run(self, key, shas, revision):
+    def _run(self, key, shas):
         """The leading commits of `shas` that cite `key`, in the same order. Anything else ends the run,
         including a commit whose message does not parse or decode: it lies outside the reported range,
-        so only its message is read, one commit at a time. `revision` is a history holding `shas`,
-        where the report repository's own numbers are looked up."""
+        so only its message is read, one commit at a time."""
         if isinstance(key, int):
-            cited = dict(window.citation_only_prs(self.repo_dir, revision, numbered=True, **self.history))
+            # The report repository's numbers follow the window's own rules (namespace, migration),
+            # read one commit at a time so that nothing beyond the run can affect it.
             run = []
             for sha in shas:
-                if cited.get(sha) != key:
+                try:
+                    parent = window.first_parent_before(self.repo_dir, sha)
+                    rows = window.first_parent_prs(self.repo_dir, f"{parent}..{sha}", **self.history)
+                except window.GitError:
+                    break
+                if [number for _, number in rows] != [key]:
                     break
                 run.append(sha)
             return run

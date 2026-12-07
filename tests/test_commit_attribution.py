@@ -255,6 +255,43 @@ class CommitAttribution(unittest.TestCase):
             got = self.plan({}, "Surfaces", label_cache=cache)
         self.assertEqual((got["prs"], got["from_sha"]), ([6, 5], start))
 
+    def test_a_removed_label_reaches_the_roadmap_its_pull_request_names(self):
+        """#6 was cached for Curves; unlabelled now, its commit names Surfaces, whose history is unchanged."""
+        self.report("Curves", self.unlabelled_history())
+        cache = pathlib.Path(self.code).parent / "labels.json"
+        cached = {"Curves": {6: None}, "Surfaces": {5: None}}
+        exact = {"Curves": {}, "Surfaces": {5: None}}
+        documented = window.head_sha(self.code, "main")
+        reader = SimpleNamespace(source_commit=lambda: documented, generation="pages/test",
+                                 require_coverage=lambda paths: None, pin=lambda: {"source_commit": documented})
+        with patch.object(docs, "discover", lambda: reader), \
+                patch.object(gh, "cached_closed_prs_for_areas", lambda path, areas, **_: {a: dict(cached[a]) for a in areas}), \
+                patch.object(gh, "refresh_cached_area", lambda path, area: dict(exact[area])), \
+                patch.object(gh, "roadmap_labels", lambda numbers: {n: ["roadmap/Unknown"] if n == 8 else [] for n in numbers}):
+            got = plan.build_plan(self.roadmap, self.code, open_prs=[], ref="main", min_prs=1, label_cache=cache,
+                                  commits=[{"commit": {"committedDate": "2026-01-01T00:00:00Z"},
+                                            "messageHeadline": "progress: X (2026-01-01)"}])
+        self.assertEqual((got["roadmap"], got["prs"]), ("Surfaces", [6, 5]))
+
+    def test_a_boundary_read_stops_at_the_first_other_pull_request(self):
+        """An old citation mapped to #6 lies beyond #8; it must not hide #6's own adjacent commit."""
+        from progress.native_source import history_options_from_record
+        from progress.provenance import MigrationMap
+
+        ours = "forgejo:https://forge.example/team/Math@8"
+        mapping = MigrationMap.parse({"schema": "tauceti-progress.migration/v1", "mappings": [
+            {"from": "forgejo:https://forge.example/other/Old@9#20", "to": f"{ours}#6"}]})
+        history = {**history_options_from_record(RECORD), "migration": mapping}
+        self.commit("feat: old (#20)\n\nSource-PR: forgejo:https://forge.example/other/Old@9#20", ["TauCeti/Old.lean"])
+        self.commit(f"feat: other (#8)\n\nSource-PR: {ours}#8", ["TauCeti/Other.lean"])
+        message = f"feat: split (#6)\n\nRoadmap: Surfaces\n\nSource-PR: {ours}#6"
+        script = self.commit(message, ["scripts/tool.py"])
+        tip = self.commit(message, ["TauCeti/Surface.lean"])
+        with patch.dict(os.environ, {COMMIT_SOURCES_ENV: ""}):
+            attribution = commit_attribution.Attribution(self.code, {"Surfaces"}, tip=tip, history=history,
+                                                         roadmap_labels=lambda numbers: {n: [] for n in numbers})
+            self.assertEqual(attribution.unlabelled("Surfaces", script, tip, set()), {})
+
     def test_an_unlabelled_split_pull_request_is_classified_whole_on_both_sides_of_a_cursor(self):
         message = "feat: split (#6)\n\nRoadmap: Surfaces"
         self.commit(message, ["TauCeti/S.lean"])

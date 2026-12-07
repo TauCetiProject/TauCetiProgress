@@ -468,7 +468,8 @@ def test_a_section_carries_the_earliest_landings_up_to_the_limit():
             got = plan_against(code, roadmap, shas[4], {"Curves": [1, 2, 3, 4]})
         finally:
             plan.PASSED_CARRY_LIMIT = orig
-        assert got["prs"] == [4, 1], got["prs"]
+        # Two batches of one, earliest landing first; the documented commit picks which.
+        assert got["prs"] == [4, [1, 2][int(shas[4][:12], 16) % 2]], got["prs"]
         # A reader checking a section applies no limit: any of them may be carried.
         passed = plan.PassedCitations(code, shas[4])
         behind = passed.behind(shas[3], {1: None, 2: None, 3: None}, set())
@@ -478,6 +479,10 @@ def test_a_section_carries_the_earliest_landings_up_to_the_limit():
         assert list(passed.behind(shas[3], labelled, set(), limit=1)) == [1]
         assert list(passed.behind(shas[3], labelled, set(), limit=1, live=lambda found: {3})) == [3]
         assert list(passed.behind(shas[3], labelled, set(), limit=2, live=lambda found: {3})) == [3, 1]
+        # Each turn offers another batch, so one that `facts` refuses does not hold back the rest.
+        assert [list(passed.behind(shas[3], labelled, set(), limit=1, turn=turn)) for turn in range(4)] \
+            == [[1], [2], [3], [1]]
+        assert list(passed.behind(shas[3], labelled, set(), limit=2, live=lambda found: {3}, turn=1)) == [2]
 
 
 def test_the_limit_spares_the_earlier_commits_of_a_pr_that_lands_again_in_the_window():
@@ -490,8 +495,9 @@ def test_the_limit_spares_the_earlier_commits_of_a_pr_that_lands_again_in_the_wi
             got = plan_against(code, roadmap, shas[6], {"Curves": [1, 2, 3, 4, 5]})
         finally:
             plan.PASSED_CARRY_LIMIT = orig
-        assert got["prs"] == [4, 2, 1], got["prs"]
-        assert [(c["number"], c["sha"]) for c in got["carried"]] == [(2, shas[3]), (1, shas[1])], got["carried"]
+        extra, sha = [(1, shas[1]), (5, shas[2])][int(shas[6][:12], 16) % 2]
+        assert sorted(got["prs"]) == sorted([4, 2, extra]), got["prs"]
+        assert {(c["number"], c["sha"]) for c in got["carried"]} == {(2, shas[3]), (extra, sha)}, got["carried"]
 
 
 def test_a_first_report_carries_nothing():

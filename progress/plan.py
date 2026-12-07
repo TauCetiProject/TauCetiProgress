@@ -490,7 +490,7 @@ class PassedCitations:
                           in window.citation_only_prs(self._repo_dir, self._to_sha, numbered=True,
                                                       **self._history)]
 
-    def behind(self, cursor, area_prs, reported, limit=None, keep=(), live=None):
+    def behind(self, cursor, area_prs, reported, limit=None, keep=(), live=None, turn=0):
         """`{pr_number: [sha, ...]}`, newest first: labelled, landed at or behind `cursor`, in no section.
 
         Every commit citing a carried PR is kept, so a later empty landing of it, behind the cursor
@@ -499,9 +499,12 @@ class PassedCitations:
         a number only stops that number being carried.
 
         `limit` bounds the PRs carried beyond `keep`, the window's own: a PR that lands again in
-        the window keeps its earlier commits whatever the limit. Those `live` returns come first,
-        then the earliest landings. A reader checking a section passes no limit, since any of them
-        may be carried.
+        the window keeps its earlier commits whatever the limit. The rest are ordered, those
+        `live` returns first and then by earliest landing, and cut into batches of `limit`; `turn`
+        picks the batch. A planner passes a number that changes with the documented commit: `facts`
+        refuses a section it can attribute nothing to, and a fixed choice would then offer the same
+        batch every round with reportable pull requests waiting behind it. A reader checking a
+        section passes no limit, since any of them may be carried.
         """
         self._load()
         at = self._position.get(cursor)
@@ -516,7 +519,8 @@ class PassedCitations:
             alive = live({number: found[number] for number in extra}) if live else set(extra)
             # Rows are newest first, so each PR's last commit is its earliest landing.
             extra.sort(key=lambda number: (number not in alive, -self._position[found[number][-1]]))
-            dropped = set(extra[limit:])
+            at = limit * (turn % -(-len(extra) // limit))
+            dropped = set(extra) - set(extra[at:at + limit])
             found = {number: shas for number, shas in found.items() if number not in dropped}
         return found
 
@@ -915,7 +919,8 @@ def build_plan(
         carried = {}
         if not bootstrapped:
             carried = passed.behind(from_sha, area_prs, files.reported_prs(progress_text),
-                                    limit=PASSED_CARRY_LIMIT, keep=set(fresh), live=_surviving(code_dir, to_sha))
+                                    limit=PASSED_CARRY_LIMIT, keep=set(fresh), live=_surviving(code_dir, to_sha),
+                                    turn=int(to_sha[:12], 16))
         if not fresh and not carried:
             skipped.append(f"{area}: nothing new since {from_sha[:7]}")
             return
@@ -933,6 +938,7 @@ def build_plan(
             }
         )
 
+    before_candidates = len(skipped)
     for area in eligible:
         consider(area)
 
@@ -974,10 +980,18 @@ def build_plan(
             break
         histories[area] = exact
         # Rebuilt, not extended: a label the refresh found removed must stop excluding its PR.
+        was = set(labelled)
         labelled.clear()
         labelled.update(number for history_ in histories.values() for number in history_)
-        candidates.remove(best)
-        consider(area)
+        if was - labelled:
+            # A PR that left every label history may now be another roadmap's by its commit, and
+            # that roadmap's own history is unchanged, so every candidate is made again.
+            del candidates[:], skipped[before_candidates:]
+            for each in eligible:
+                consider(each)
+        else:
+            candidates.remove(best)
+            consider(area)
         ranked, reason = choose()
         best = ranked[0]
     area_layers, area_readme_sha = read_area_layers(roadmap_dir, best["rel_dir"])
