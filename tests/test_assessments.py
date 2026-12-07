@@ -50,6 +50,7 @@ def record(**over):
                                  "statement_sha256": "e" * 64},
                                 {"name": "PowerSeries.map", "in": "Mathlib"}])
     fields.update(over)
+    fields.setdefault("independent", True if fields["evidence"] else None)
     reason = fields.pop("reason")
     return assessments.make_record(reason=reason, **fields), reason
 
@@ -149,6 +150,25 @@ def test_field_shapes():
     raises(lambda: record(auditor="two words"), "auditor")
     raises(lambda: record(declarations=[{"name": "x", "in": "Elsewhere"}]), "declaration is in")
     record(evidence=[{"kind": "marker", "ref": "12345"}])
+
+
+def test_independent_is_stated_for_listed_evidence_and_null_without():
+    record(independent=False)
+    record(verdict="incomplete", evidence=[{"kind": "marker", "ref": "12"}], independent=False)
+    for verdict in ("incomplete", "not-assessed"):
+        assert record(verdict=verdict, evidence=[])[0]["independent"] is None
+        raises(lambda: record(verdict=verdict, evidence=[], independent=False), "has independent null")
+        raises(lambda: record(verdict=verdict, evidence=[], independent=True), "has independent null")
+    for bad in (None, 1, 0, "true"):
+        raises(lambda: record(independent=bad), "independent of it")
+
+
+def test_independence_from_authors():
+    assert assessments.independence([], "aud") is None
+    assert assessments.independence(["w1", "w2"], "aud") is True
+    assert assessments.independence(["w1", "AUD"], "aud") is False
+    assert assessments.independence(["w1", None], "aud") is False
+    assert assessments.independence([""], "aud") is False
 
 
 def test_a_record_must_belong_to_its_file():

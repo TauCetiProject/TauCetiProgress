@@ -10,9 +10,11 @@ prose or interval rules apply here.
 What this gate proves: one file in one roadmap directory, a regular file, records only appended,
 each record well formed, at most `MAX_RECORDS` of them, all judged against one revision R that is
 reachable from the content repository's documentation branch and carries the Mathlib pin they name,
-against a roadmap commit on the base branch, and none judging evidence its own auditor wrote. The
-auditor is the account that opened the pull request. What it cannot prove is that a verdict is
-right.
+against a roadmap commit on the base branch, each naming evidence that exists and belongs to its
+section, and each stating truly whether its auditor wrote any of that evidence. The auditor is the
+account that opened the pull request. An auditor may judge evidence it wrote, since some projects
+publish work and audits from one account; the record says so and the gate checks that it does.
+What the gate cannot prove is that a verdict is right.
 
 As in `progress.gate`, everything is decided from data the caller fetched at pinned SHAs; nothing
 here reads the network or executes pull-request content.
@@ -42,8 +44,7 @@ def _refuse(reason):
     raise Refused(reason)
 
 
-def same_account(a, b):
-    return isinstance(a, str) and isinstance(b, str) and a.casefold() == b.casefold()
+same_account = assessments.same_account
 
 
 def check_provenance(pr, base_repo, base_branch="main"):
@@ -137,14 +138,16 @@ def evidence_key(item):
 
 
 def check_evidence(added, evidence_facts, auditor):
-    """Each piece of evidence is known, and none of it was written by the auditor.
+    """Each piece of evidence is known, and each record's `independent` is what its evidence's
+    authors make it.
 
     A credit's author is the `author` of its record, read from the claims repository at a commit on
     the credit chain of the record's own section and fingerprint. A marker's author is the author of
-    the content repository's pull request that carries it. Evidence whose author could not be read
-    is refused: the rule cannot be checked against it.
+    the content repository's pull request that carries it. An author that could not be read makes
+    a record not independent; it is not a refusal by itself.
     """
     for record, _ in added:
+        authors = []
         for item in record["evidence"]:
             key = evidence_key(item)
             fact = (evidence_facts or {}).get(key)
@@ -160,11 +163,20 @@ def check_evidence(added, evidence_facts, auditor):
                 if fact.get("kind") != "credit" or pair != want:
                     _refuse(f"credit {item['ref'][:12]} is not a credit of the section and "
                             f"fingerprint the record judges")
-            author = fact.get("author")
-            if not isinstance(author, str) or not author:
-                _refuse(f"the author of evidence {key} could not be read")
-            if same_account(author, auditor):
-                _refuse(f"{auditor} cannot assess evidence {key}, which it wrote")
+            authors.append((key, fact.get("author")))
+        stated = record["independent"]
+        if stated == assessments.independence((a for _, a in authors), auditor):
+            continue
+        rid = record["id"][:12]
+        if stated is False:
+            _refuse(f"record {rid} says independent: false, but {auditor} wrote none of its "
+                    f"evidence and every author was read")
+        key, author = next((k, a) for k, a in authors
+                           if not isinstance(a, str) or not a or same_account(a, auditor))
+        if same_account(author, auditor):
+            _refuse(f"record {rid} says independent: true, but {auditor} wrote evidence {key}")
+        _refuse(f"record {rid} says independent: true, but the author of evidence {key} could not "
+                f"be read")
 
 
 def decide(pr, changed_files, tree_entries, old_text, new_bytes, base_repo, *, main_sha="",

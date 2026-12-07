@@ -73,6 +73,7 @@ def entry(slug="PowerSeries.0.1", **over):
                   evidence=[{"kind": "credit", "ref": CREDIT}],
                   declarations=[{"name": "PowerSeries.Restricted.algebra", "in": "TauCeti"}])
     fields.update(over)
+    fields.setdefault("independent", True if fields["evidence"] else None)
     reason = fields.pop("reason")
     return assessments.make_record(reason=reason, **fields), reason
 
@@ -204,11 +205,37 @@ def test_refuses_too_many_records():
     assert len(call(new=OLD + exactly, evidence={})["records"]) == assess_gate.MAX_RECORDS
 
 
-def test_refuses_an_auditor_who_wrote_the_evidence():
-    refuses(lambda: call(evidence={f"credit:{CREDIT}": credit_fact(author=AUDITOR.upper())}), "which it wrote")
-    marker = OLD + assessments.render_record(*entry(evidence=[{"kind": "marker", "ref": "4242"}]))
-    refuses(lambda: call(new=marker, evidence={"marker:4242": {"author": AUDITOR}}), "which it wrote")
-    assert call(new=marker, evidence={"marker:4242": {"author": WRITER}})["records"]
+def test_allows_every_verdict():
+    """All four verdicts land with no further condition; the last two with or without evidence."""
+    marker = [{"kind": "marker", "ref": "4242"}]
+    facts = {"marker:4242": {"author": WRITER}}
+    for verdict in assessments.VERDICTS:
+        assert call(new=OLD + assessments.render_record(*entry(verdict=verdict, evidence=marker)),
+                    evidence=facts)["records"], verdict
+        if verdict not in assessments.NEEDS_EVIDENCE:
+            assert call(new=OLD + assessments.render_record(*entry(verdict=verdict, evidence=[])),
+                        evidence={})["records"], verdict
+
+
+def test_records_whether_the_auditor_wrote_the_evidence():
+    """An auditor may judge its own evidence; `independent` says so, and is checked, not trusted."""
+    own = {f"credit:{CREDIT}": credit_fact(author=AUDITOR.upper())}
+    unread = {f"credit:{CREDIT}": credit_fact(author=None)}
+    assert call(new=OLD + assessments.render_record(*entry(independent=False)), evidence=own)["records"]
+    assert call(new=OLD + assessments.render_record(*entry(independent=False)), evidence=unread)["records"]
+    refuses(lambda: call(evidence=own), "says independent: true, but audit-account wrote evidence credit:")
+    refuses(lambda: call(evidence=unread), "says independent: true, but the author of evidence")
+    refuses(lambda: call(new=OLD + assessments.render_record(*entry(independent=False))),
+            "says independent: false")
+
+    both = [{"kind": "credit", "ref": CREDIT}, {"kind": "marker", "ref": "4242"}]
+    facts = {f"credit:{CREDIT}": credit_fact(), "marker:4242": {"author": AUDITOR}}
+    refuses(lambda: call(new=OLD + assessments.render_record(*entry(evidence=both)), evidence=facts),
+            "wrote evidence marker:4242")
+    assert call(new=OLD + assessments.render_record(*entry(evidence=both, independent=False)),
+                evidence=facts)["records"]
+    facts["marker:4242"] = {"author": WRITER}
+    assert call(new=OLD + assessments.render_record(*entry(evidence=both)), evidence=facts)["records"]
 
 
 def test_refuses_an_auditor_who_did_not_open_the_pull_request():
@@ -221,7 +248,8 @@ def test_refuses_evidence_it_cannot_check():
     refuses(lambda: call(evidence={f"credit:{CREDIT}": credit_fact(on_chain=False)}), "not on the credit chain")
     refuses(lambda: call(evidence={f"credit:{CREDIT}": credit_fact(fp="0" * 12)}), "not a credit of the section")
     refuses(lambda: call(evidence={f"credit:{CREDIT}": credit_fact(kind="confirmation")}), "not a credit")
-    refuses(lambda: call(evidence={f"credit:{CREDIT}": credit_fact(author=None)}), "could not be read")
+    marker = OLD + assessments.render_record(*entry(evidence=[{"kind": "marker", "ref": "4242"}]))
+    refuses(lambda: call(new=marker, evidence={"marker:4242": None}), "was not found")
 
 
 def test_refuses_a_reserved_marker_in_the_reason():

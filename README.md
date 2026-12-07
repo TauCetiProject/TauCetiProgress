@@ -315,7 +315,7 @@ or reads the file otherwise yet.
 
 An append-only record of assessments of the PowerSeries roadmap's sections, oldest first. …
 
-<!--tauceti-assessment:v1 {"at":"2026-12-06T10:00:00Z","auditor":"…","declarations":[…],"evidence":[{"kind":"credit","ref":"…"}],"fp":"ab12cd34ef56","fp_rule":1,"id":"…","mathlib":"…","revision":"…","roadmap_commit":"…","section":{"focus":"PowerSeries","id":"PowerSeries.0.1"},"verdict":"rejects"}-->
+<!--tauceti-assessment:v1 {"at":"2026-12-06T10:00:00Z","auditor":"…","declarations":[…],"evidence":[{"kind":"credit","ref":"…"}],"fp":"ab12cd34ef56","fp_rule":1,"id":"…","independent":true,"mathlib":"…","revision":"…","roadmap_commit":"…","section":{"focus":"PowerSeries","id":"PowerSeries.0.1"},"verdict":"rejects"}-->
 ## `PowerSeries.0.1` at `a1b2c3d`: evidence rejected
 
 The reason, at most 1,200 characters of plain text.
@@ -332,6 +332,7 @@ The reason, at most 1,200 characters of plain text.
 | `mathlib` | the Mathlib commit R pins in its `lake-manifest.json` |
 | `verdict` | `confirms` or `rejects` (the evidence listed), `incomplete` (the section is incomplete at R), `not-assessed` |
 | `evidence` | what was judged: `{"kind": "credit", "ref": <credit record id>}` or `{"kind": "marker", "ref": "<pull request number>"}`; at least one for `confirms` and `rejects` |
+| `independent` | `true` when the author of every piece of evidence listed was read and none is the auditor (compared case-insensitively), `false` when any is the auditor or could not be read, `null` when `evidence` is empty |
 | `declarations` | the declarations reviewed, `{"name", "in": "TauCeti" or "Mathlib", "statement_sha256"?}` |
 | `auditor` | the account that made the assessment |
 | `at` | when, as `YYYY-MM-DDTHH:MM:SSZ` |
@@ -344,6 +345,12 @@ it read and refuses the file unless that reproduces it exactly, so an unknown ke
 field, a second record with the same id, or a stray line is an error rather than something a reader
 might interpret.
 
+`independent` is `null`, not `false`, for a record that lists no evidence (an `incomplete` or
+`not-assessed` verdict with nothing reviewed): there is no author for the auditor to coincide with,
+and `false` would count it with records whose auditor did judge its own work. The key is present in
+every record all the same, so the key set stays fixed. A reader that wants independent assessments
+selects `true`.
+
 **The gate.** An update is a pull request from a branch `assess/<first 7 of R>/<Area>`, changing
 exactly `TauCetiRoadmap/<Area>/ASSESSMENTS.md` (or the same under `Completed/`) as a regular file,
 for a roadmap whose `README.md` is on the base branch. The file on the head must be the file on the
@@ -353,12 +360,21 @@ base branch plus one to twenty records, and the whole file must parse. Every add
   and the Mathlib commit R pins;
 - names a roadmap commit in the base branch's history;
 - names as auditor the account that opened the pull request;
-- judges no evidence that account wrote. A credit's author is the `author` of its record, read
-  from the claims repository at a commit on the credit chain of the record's own section and
-  fingerprint; a marker's author is the author of the content repository's pull request. Evidence
-  whose author cannot be read is refused.
+- names evidence that exists: a credit must be on the credit chain of the record's own section and
+  fingerprint, and be a credit of that section and fingerprint; a marker's pull request must exist
+  in the content repository;
+- states `independent` truly. A credit's author is the `author` of its record, read from the
+  claims repository at that commit on the credit chain; a marker's author is the author of the
+  content repository's pull request. The gate computes the value from those authors and refuses
+  a record that states anything else, in either direction.
 
-Nothing else is required. An assessment at a revision that earlier records already name is as
+An auditor may judge evidence it wrote, and an evidence author that cannot be read is not a
+refusal: projects whose workers and auditors publish from one account would otherwise have every
+assessment refused. Such a record lands with `independent: false`, which readers can weigh.
+
+All four verdicts land on these conditions alone: `confirms`, `rejects`, `incomplete` and
+`not-assessed` are published automatically, and none waits for a further review. Nothing else is
+required. An assessment at a revision that earlier records already name is as
 valid as the first, so there is no interval between updates, no cursor or window, and no snapshot
 that has to advance. What lands is the validated blob written into current `main` by
 compare-and-swap, as for reports.

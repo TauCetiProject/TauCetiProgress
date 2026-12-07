@@ -3,8 +3,9 @@
 A section assessment is an auditor's verdict on one section of a roadmap, at one fingerprint of
 its text, against the library at one revision R of the content repository (with R's Mathlib pin).
 It says either that named evidence (a credit or a target marker) does or does not support the
-section's completion, that the section itself is incomplete at R, or that it was not assessed.
-README.md, "Section assessments", has the format; this module is its one definition.
+section's completion, that the section itself is incomplete at R, or that it was not assessed,
+and whether its auditor wrote none of the evidence it lists (`independent`). README.md, "Section
+assessments", has the format; this module is its one definition.
 
 The file is canonical: `parse` reads it and then requires that `render_file` of what it read
 reproduces the input byte for byte, so there is exactly one spelling of any set of records and
@@ -35,7 +36,7 @@ LIBRARIES = ("TauCeti", "Mathlib")
 
 RECORD_KEYS = {
     "id", "section", "fp", "fp_rule", "roadmap_commit", "revision", "mathlib", "verdict",
-    "evidence", "declarations", "auditor", "at",
+    "evidence", "independent", "declarations", "auditor", "at",
 }
 SECTION_KEYS = {"focus", "id"}
 EVIDENCE_KEYS = {"kind", "ref"}
@@ -79,6 +80,23 @@ def record_id(record, reason):
     """
     body = {k: v for k, v in record.items() if k != "id"}
     return hashlib.sha256((canonical_json(body) + "\n" + reason).encode("utf-8")).hexdigest()
+
+
+def same_account(a, b):
+    return isinstance(a, str) and isinstance(b, str) and a.casefold() == b.casefold()
+
+
+def independence(authors, auditor):
+    """The `independent` value for a record whose evidence has `authors`, one per item, each a
+    login or None where it could not be read.
+
+    None when there is no evidence: there is no author to coincide with, and neither true nor false
+    would describe that. Otherwise true exactly when every author was read and none is the auditor.
+    """
+    authors = list(authors)
+    if not authors:
+        return None
+    return all(isinstance(a, str) and a and not same_account(a, auditor) for a in authors)
 
 
 def _fail(message):
@@ -165,6 +183,12 @@ def check_record(record, reason, area=None):
         seen.add((item["kind"], item["ref"]))
     if verdict in NEEDS_EVIDENCE and not evidence:
         _fail(f"a record that {verdict} evidence must name it")
+    independent = record["independent"]
+    if evidence and type(independent) is not bool:
+        _fail(f"a record that lists evidence says whether it is independent of it (true or false), "
+              f"got {independent!r}")
+    if not evidence and independent is not None:
+        _fail(f"a record that lists no evidence has independent null, got {independent!r}")
 
     declarations = record["declarations"]
     if not isinstance(declarations, list) or len(declarations) > MAX_DECLARATIONS:
@@ -190,12 +214,13 @@ def check_record(record, reason, area=None):
 
 
 def make_record(*, focus, slug, fp, fp_rule, roadmap_commit, revision, mathlib, verdict, auditor,
-                at, reason, evidence=(), declarations=()):
-    """A checked record with its id, ready for `render_record`."""
+                at, reason, evidence=(), independent=None, declarations=()):
+    """A checked record with its id, ready for `render_record`. `independent` is required when
+    `evidence` is not empty; `independence` computes it from the evidence's authors."""
     record = {
         "section": {"focus": focus, "id": slug}, "fp": fp, "fp_rule": fp_rule,
         "roadmap_commit": roadmap_commit, "revision": revision, "mathlib": mathlib,
-        "verdict": verdict, "evidence": [dict(e) for e in evidence],
+        "verdict": verdict, "evidence": [dict(e) for e in evidence], "independent": independent,
         "declarations": [dict(d) for d in declarations], "auditor": auditor, "at": at,
     }
     record["id"] = record_id(record, reason)
