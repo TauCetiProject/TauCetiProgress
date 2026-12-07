@@ -329,6 +329,13 @@ class Docs:
         self.require_coverage([path])
         return {name: {**info, "commit": self.commit} for name, info in self._modules[path].items()}
 
+    def all_declarations(self):
+        """`(module path, name, info)` for every declaration of the build, by module and then name."""
+        for path in self.modules:
+            declarations = self._modules[path]
+            for name in sorted(declarations):
+                yield path, name, declarations[name]
+
     def pin(self):
         self.retain()
         return {"schema_version": 1, "docs_base": self.base,

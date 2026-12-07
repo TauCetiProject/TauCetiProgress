@@ -88,6 +88,27 @@ def test_declaration_truncation_is_reported():
     assert "`d9`" not in text, "declarations past the cap must not appear"
 
 
+def test_uninspected_modules_are_named_and_absence_is_not_evidence():
+    plan, fact_data, prs = make()
+    fact_data["counts"]["truncated_modules"] = 2
+    fact_data["uninspected_files"] = ["TauCeti/PDE/Neumann/Solvability.lean"]
+    text = " ".join(context.render(plan, fact_data, prs).split())
+    assert "2 further modules in this window were not inspected, 1 of them still present" in text
+    assert "`TauCeti/PDE/Neumann/Solvability.lean`" in text
+    assert "may still have landed in this window" in text
+    assert "if a result is not here, it did not land" not in text.lower()
+    assert "Never call a roadmap target missing because it is absent here" in text
+
+
+def test_the_tree_index_is_named_when_there_is_one():
+    plan, fact_data, prs = make()
+    assert "tree index" not in context.render(plan, fact_data, prs)
+    fact_data["tree"] = {"file": "facts.json.tree.tsv", "declarations": 677000}
+    text = context.render(plan, fact_data, prs)
+    assert "`facts.json.tree.tsv`" in text and "all 677000 documented declarations" in text
+    assert "Search it before saying any target is missing" in text
+
+
 def test_body_truncation_is_reported_and_titles_kept():
     plan, fact_data, prs = make(n_prs=10)
     text = context.render(plan, fact_data, prs, max_bodies=3)
