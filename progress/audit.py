@@ -1,0 +1,823 @@
+"""Section audits: assemble what an auditor needs for one roadmap section, hold a model's answer to
+the question it was asked, and write the answer as an assessment record (`progress.assessments`).
+
+Five steps, each a function over files so that a caller can run them in sequence and keep every
+intermediate artifact:
+
+    plan    the section (from its `tauceti-section-material/v1` file), the evidence under review,
+            and the documentation pin: R, its Mathlib commit, and the hashes of the facts and
+            statements files describing R
+    facts   each piece of evidence expanded to declarations, each with its statement at R
+    prompt  the text a model is given
+    check   the model's answer, validated against the plan and the facts
+    apply   the record(s), appended to `<Area>/ASSESSMENTS.md` in a roadmap checkout
+
+No step starts a model, and only `plan` reads the network, through the same readers the report
+pipeline uses. Everything else reads local files and a content checkout.
+"""
+
+import datetime
+import hashlib
+import json
+import pathlib
+import re
+
+from tauceti_tools import survey_facts
+
+from . import assessments, files, window
+from . import docs as docs_mod
+from . import facts as facts_mod
+from . import statements as statements_mod
+from .context import FENCE, FENCE_END
+
+PLAN_SCHEMA = "tauceti-audit-plan/v1"
+FACTS_SCHEMA = "tauceti-audit-facts/v1"
+EVIDENCE_SCHEMA = "tauceti-audit-evidence/v1"
+MATERIAL_SCHEMA = "tauceti-section-material/v1"
+CREDIT_SCHEMA = "tauceti-credit/v1"
+
+# One record's limit, so that every declaration in the facts can be named by the record.
+MAX_DECLARATIONS = assessments.MAX_DECLARATIONS
+MAX_STATEMENT_CHARS = 2000
+MAX_BODY_CHARS = 4000
+MAX_NOTE_CHARS = 4000
+
+ANSWER_KEYS = {"verdict", "evidence", "declarations", "reason"}
+JUDGMENT_KEYS = {"kind", "ref", "supports"}
+TARGET_RE = re.compile(survey_facts.SPEC["target_pattern"])
+_FENCE_LINE_RE = re.compile(r"^[ \t]*(```+|~~~+)(.*)$", re.M)
+
+
+class AuditError(RuntimeError):
+    """An audit step cannot proceed; the message says why and is meant to be shown."""
+
+
+class AnswerRefused(AuditError):
+    """The model's answer does not meet the format the prompt asked for."""
+
+
+def _fail(message, error=AuditError):
+    raise error(message)
+
+
+def _sha(value, n):
+    return isinstance(value, str) and re.fullmatch(f"[0-9a-f]{{{n}}}", value) is not None
+
+
+def file_sha256(path):
+    return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+
+
+def load_json(path, what):
+    try:
+        return json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        _fail(f"cannot read the {what} {path}: {exc}")
+
+
+# --- plan -------------------------------------------------------------------------------------
+
+def _context_value(value, what):
+    if value is None or isinstance(value, str):
+        return value
+    if isinstance(value, list) and all(isinstance(v, (str, dict)) for v in value):
+        return value
+    _fail(f"material {what} must be text, a list, or null")
+
+
+def read_material(data, key):
+    """The material file for section `key`, checked for the fields the audit uses."""
+    if not isinstance(data, dict) or data.get("schema") != MATERIAL_SCHEMA:
+        _fail(f"the material file is not {MATERIAL_SCHEMA}")
+    if data.get("key") != key:
+        _fail(f"the material file is for {data.get('key')!r}, not {key!r}")
+    section = data.get("section")
+    if not isinstance(section, dict) or set(section) != {"focus", "id"} or section["id"] != key \
+            or not isinstance(section["focus"], str) or not re.fullmatch(r"[A-Za-z0-9]+", section["focus"]):
+        _fail("the material's section must be {focus, id} with id the section key")
+    if not isinstance(data.get("fp"), str) or not re.fullmatch(r"[0-9a-f]{12,64}", data["fp"]):
+        _fail("the material's fp is not 12 to 64 hex digits")
+    if type(data.get("fp_rule")) is not int or data["fp_rule"] < 1:
+        _fail("the material's fp_rule is not a positive integer")
+    if not _sha(data.get("roadmap_commit"), 40):
+        _fail("the material's roadmap_commit is not a full commit id")
+    if not isinstance(data.get("text"), str) or not data["text"].strip():
+        _fail("the material has no section text")
+    if not isinstance(data.get("title"), str):
+        _fail("the material has no title")
+    context = data.get("context")
+    if not isinstance(context, dict):
+        _fail("the material has no context")
+    for part in ("opening", "layer_introduction", "dependencies"):
+        _context_value(context.get(part), f"context.{part}")
+    needs = data.get("needs", [])
+    if not isinstance(needs, list) or not all(isinstance(n, str) for n in needs):
+        _fail("the material's needs must be a list of section keys")
+    lean = data.get("lean", [])
+    if not isinstance(lean, list) or not all(
+            isinstance(x, dict) and isinstance(x.get("name"), str) and isinstance(x.get("signature"), str)
+            for x in lean):
+        _fail("the material's lean must be a list of {name, signature}")
+    if type(data.get("pins_exhaustive", False)) is not bool:
+        _fail("the material's pins_exhaustive must be true or false")
+    return data
+
+
+def _marker_ref(ref):
+    text = str(ref).strip().removeprefix("#")
+    if not re.fullmatch(r"[1-9][0-9]{0,9}", text):
+        _fail(f"marker evidence names a pull request number, got {ref!r}")
+    return text
+
+
+def _credit_ref(ref):
+    text = str(ref).strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", text):
+        _fail(f"credit evidence names the credit record's commit id, got {ref!r}")
+    return text
+
+
+def parse_evidence_arg(text):
+    """`credit:<record id>` or `marker:<pull request number>`, from the command line."""
+    kind, sep, ref = str(text).partition(":")
+    if not sep or kind not in assessments.EVIDENCE_KINDS:
+        _fail(f"evidence is credit:<record id> or marker:<number>, got {text!r}")
+    return {"kind": kind, "ref": _credit_ref(ref) if kind == "credit" else _marker_ref(ref)}
+
+
+def target_markers(body):
+    """The `tauceti-target:v1` markers in a pull request body that name a section, as dicts."""
+    found = []
+    for m in TARGET_RE.finditer(body or ""):
+        try:
+            data = json.loads(m.group(1))
+        except ValueError:
+            continue
+        if isinstance(data, dict) and isinstance(data.get("focus"), str) and isinstance(data.get("id"), str):
+            found.append({"focus": data["focus"], "id": data["id"], "fp": data.get("fp"),
+                          "partial": data.get("partial") is True})
+    return found
+
+
+def _pull_number(value):
+    if isinstance(value, dict):
+        value = value.get("number")
+    if isinstance(value, str):
+        value = value.strip().removeprefix("#")
+        value = int(value) if value.isdigit() else value
+    if type(value) is not int or value < 1:
+        _fail(f"a credit names a pull request that is not a number: {value!r}")
+    return value
+
+
+def _credit_item(ref, record, material):
+    if not isinstance(record, dict) or record.get("schema") != CREDIT_SCHEMA or record.get("kind") != "credit":
+        _fail(f"credit {ref[:12]}: its record is not a {CREDIT_SCHEMA} credit")
+    pair = (record.get("focus"), record.get("id"), record.get("fp_rule"), record.get("fp"))
+    want = (material["section"]["focus"], material["key"], material["fp_rule"], material["fp"])
+    if pair != want:
+        _fail(f"credit {ref[:12]} is for {pair[0]}/{pair[1]} at fp {pair[2]}:{pair[3]}, not the section "
+              f"and fingerprint audited ({want[0]}/{want[1]} at fp {want[2]}:{want[3]}); an assessment "
+              "can cite only a credit of its own section and fingerprint")
+    evidence = record.get("evidence")
+    if not isinstance(evidence, dict):
+        _fail(f"credit {ref[:12]} has no evidence")
+    declarations = []
+    for d in evidence.get("declarations") or []:
+        if not isinstance(d, dict) or not isinstance(d.get("name"), str) or d.get("in") not in assessments.LIBRARIES:
+            _fail(f"credit {ref[:12]} names a declaration that is not {{name, in}}: {d!r}")
+        declarations.append({"name": d["name"], "in": d["in"]})
+    author = record.get("author")
+    return {"kind": "credit", "ref": ref,
+            "author": author if isinstance(author, str) and author else None,
+            "pulls": sorted({_pull_number(p) for p in evidence.get("pulls") or []}),
+            "declarations": declarations,
+            "mathlib": evidence.get("mathlib") if isinstance(evidence.get("mathlib"), str) else None,
+            "coverage": evidence.get("coverage") if isinstance(evidence.get("coverage"), str) else None,
+            "content_revision": (record.get("content") or {}).get("revision")
+            if isinstance(record.get("content"), dict) else None}
+
+
+def _marker_item(ref, detail, material):
+    body = detail.get("body")
+    if body is not None and not isinstance(body, str):
+        _fail(f"marker #{ref}: body must be text")
+    markers = None
+    if body is not None:
+        markers = [m for m in target_markers(body)
+                   if m["focus"] == material["section"]["focus"] and m["id"] == material["key"]]
+        if not markers:
+            _fail(f"pull request #{ref} carries no target marker for {material['section']['focus']}/"
+                  f"{material['key']}; an assessment can cite only a pull request marked for its section")
+    author = detail.get("author")
+    title = detail.get("title")
+    return {"kind": "marker", "ref": ref,
+            "author": author if isinstance(author, str) and author else None,
+            "pulls": [int(ref)], "declarations": [],
+            "title": title if isinstance(title, str) else None,
+            "body": body, "markers": markers}
+
+
+def read_evidence(cli_refs, evidence_file, material):
+    """The evidence under review: refs from the command line and entries from a
+    `tauceti-audit-evidence/v1` file, merged by kind and ref. A credit needs its record."""
+    entries = {}
+    if evidence_file is not None:
+        data = load_json(evidence_file, "evidence file")
+        if not isinstance(data, dict) or data.get("schema") != EVIDENCE_SCHEMA \
+                or not isinstance(data.get("evidence"), list):
+            _fail(f"the evidence file is not {EVIDENCE_SCHEMA} with an evidence list")
+        for item in data["evidence"]:
+            if not isinstance(item, dict):
+                _fail("an evidence entry must be an object")
+            ref = parse_evidence_arg(f"{item.get('kind')}:{item.get('ref')}")
+            key = (ref["kind"], ref["ref"])
+            if key in entries:
+                _fail(f"evidence {ref['kind']}:{ref['ref']} is listed twice")
+            entries[key] = item
+    for text in cli_refs or ():
+        ref = parse_evidence_arg(text)
+        entries.setdefault((ref["kind"], ref["ref"]), {})
+    if len(entries) > assessments.MAX_EVIDENCE:
+        _fail(f"{len(entries)} pieces of evidence; one assessment lists at most {assessments.MAX_EVIDENCE}")
+    out = []
+    for (kind, ref), detail in entries.items():
+        if kind == "credit":
+            if "record" not in detail:
+                _fail(f"credit {ref[:12]} needs its record in the evidence file")
+            out.append(_credit_item(ref, detail["record"], material))
+        else:
+            out.append(_marker_item(ref, detail, material))
+    out.sort(key=lambda e: (e["kind"], e["ref"] if e["kind"] == "credit" else int(e["ref"])))
+    return out
+
+
+def mathlib_at(code_dir, revision):
+    """The Mathlib commit `lake-manifest.json` pins at `revision`, or None."""
+    try:
+        manifest = json.loads(window.git(["show", f"{revision}:lake-manifest.json"], code_dir))
+    except (window.GitError, ValueError):
+        return None
+    packages = manifest.get("packages") if isinstance(manifest, dict) else None
+    for package in packages if isinstance(packages, list) else []:
+        if isinstance(package, dict) and package.get("name") == "mathlib":
+            return package.get("rev") if _sha(package.get("rev"), 40) else None
+    return None
+
+
+def build_plan(*, key, material, evidence, code_dir, ref=window.CODE_REF, docs=None, statements=None,
+               source=None, material_sha256=None):
+    """The audit plan for `key`. `docs` and `statements` are the live readers (discovered when not
+    given); R is the commit both describe, which must be in `code_dir` and reachable from `ref`."""
+    material = read_material(material, key)
+    docs = docs if docs is not None else docs_mod.discover()
+    statements = statements if statements is not None else statements_mod.discover()
+    revision = docs.source_commit()
+    if statements.commit != revision:
+        raise docs_mod.DocsGenerationChanged(revision, statements.commit, statements_mod.FILENAME)
+    if not window.has_commit(code_dir, revision):
+        _fail(f"the content checkout does not hold {revision[:7]}, the documented revision; fetch it")
+    if not window.is_ancestor(code_dir, revision, ref):
+        _fail(f"{revision[:7]} is not reachable from {ref}, so it names no published library")
+    pinned = mathlib_at(code_dir, revision)
+    if pinned is None:
+        _fail(f"the Mathlib pin of {revision[:7]} cannot be read from its lake-manifest.json")
+    if pinned != statements.mathlib:
+        _fail(f"{revision[:7]} pins Mathlib {pinned[:7]}, but the statements file was built "
+              f"against {statements.mathlib[:7]}")
+    if source is not None:
+        from .native_source import history_options_from_record
+        try:
+            history_options_from_record(source)
+        except (ValueError, TypeError) as exc:
+            _fail(f"invalid source binding: {exc}")
+    plan = {
+        "schema": PLAN_SCHEMA,
+        "key": key,
+        "section": dict(material["section"]),
+        "fp": material["fp"],
+        "fp_rule": material["fp_rule"],
+        "roadmap_commit": material["roadmap_commit"],
+        "material_sha256": material_sha256,
+        "material": material,
+        "evidence": evidence,
+        "revision": revision,
+        "mathlib": pinned,
+        "code_ref": ref,
+        "documentation": docs.pin(),
+        "statements": statements.pin(),
+    }
+    if source is not None:
+        plan["source"] = source
+    return plan
+
+
+def read_plan(data):
+    if not isinstance(data, dict) or data.get("schema") != PLAN_SCHEMA:
+        _fail(f"the plan is not {PLAN_SCHEMA}")
+    for k in ("key", "section", "fp", "fp_rule", "roadmap_commit", "material", "evidence", "revision",
+              "mathlib", "documentation", "statements"):
+        if k not in data:
+            _fail(f"the plan has no {k}; make it again")
+    return data
+
+
+# --- facts ------------------------------------------------------------------------------------
+
+def evidence_key(item):
+    return f"{item['kind']}:{item['ref']}"
+
+
+def _statement_view(info):
+    """A declaration's statement for the facts, with the text capped and the cut recorded."""
+    args = [dict(a) for a in info["args"]]
+    type_text = info["type"]
+    size = sum(len(a["binder"]) for a in args) + len(type_text)
+    cut = max(0, size - MAX_STATEMENT_CHARS)
+    if cut:
+        room = max(0, MAX_STATEMENT_CHARS - sum(len(a["binder"]) for a in args))
+        type_text = type_text[:room] + " …"
+    return {"module": info["module"], "kind": info["kind"], "args": args, "type": type_text,
+            "sorried": info["sorried"], "statement_sha256": info["statement_sha256"],
+            "statement_cut": cut}
+
+
+def _pull_declarations(code_dir, number, revision, docs, history, source):
+    """`(row, declarations)` for one pull request: where it landed on R's first-parent chain and the
+    declarations it added or revised that still exist at R, by `facts.collect`'s attribution."""
+    merge = window.find_merge_commit(code_dir, number, ref=revision, **history)
+    if merge is None:
+        return {"number": number, "status": "not-landed", "merge_commit": None, "declarations": [],
+                "truncated_declarations": 0}, []
+    parent = window.first_parent_before(code_dir, merge)
+    kwargs = {"source_record": source} if source is not None else {}
+    try:
+        got = facts_mod.collect(code_dir, parent, revision, pr_numbers=[number], docs=docs, **kwargs)
+    except facts_mod.FactsError:
+        return {"number": number, "status": "no-declarations", "merge_commit": merge, "declarations": [],
+                "truncated_declarations": 0}, []
+    row = next((p for p in got["prs"] if p["number"] == number), None) or {"declarations": [],
+                                                                          "truncated_declarations": 0}
+    keep = set(row["declarations"])
+    decls = [d for d in got["declarations"] if d["name"] in keep]
+    return {"number": number, "status": "expanded", "merge_commit": merge,
+            "declarations": sorted(keep), "truncated_declarations": row["truncated_declarations"]}, decls
+
+
+@window.history_round
+def collect(plan, code_dir, *, docs, statements, plan_sha256):
+    """Each piece of evidence expanded to declarations, each with its statement at R."""
+    plan = read_plan(plan)
+    revision = plan["revision"]
+    if docs.source_commit() != revision or statements.commit != revision:
+        raise docs_mod.ReplanRequired("the pinned documentation does not describe the plan's revision")
+    source = plan.get("source")
+    history = {}
+    if source is not None:
+        from .native_source import history_options_from_record
+        try:
+            history = history_options_from_record(source)
+        except (ValueError, TypeError):
+            raise docs_mod.ReplanRequired("invalid saved source repository binding; replan") from None
+
+    table = {}
+    order = []
+
+    def note(name, where, key, via, extra=None):
+        k = (where, name)
+        if k not in table:
+            table[k] = {"name": name, "in": where, "evidence": [], "via": []}
+            order.append(k)
+        row = table[k]
+        if key not in row["evidence"]:
+            row["evidence"].append(key)
+        if via not in row["via"]:
+            row["via"].append(via)
+        for field, value in (extra or {}).items():
+            row.setdefault(field, value)
+
+    rows = []
+    pulls_seen = {}
+    for item in plan["evidence"]:
+        for d in item.get("declarations") or []:
+            note(d["name"], d["in"], evidence_key(item), "named")
+    pr_rows = []
+    for item in plan["evidence"]:
+        key = evidence_key(item)
+        pulls = []
+        for number in item.get("pulls") or []:
+            if number not in pulls_seen:
+                pulls_seen[number] = _pull_declarations(code_dir, number, revision, docs, history, source)
+            row, decls = pulls_seen[number]
+            pulls.append(row)
+            for d in sorted(decls, key=lambda d: (0 if d["doc"] else 1, d["name"])):
+                pr_rows.append((d, key, number))
+        rows.append({"kind": item["kind"], "ref": item["ref"], "pulls": pulls,
+                     "named": [dict(d) for d in item.get("declarations") or []]})
+    for d, key, number in pr_rows:
+        note(d["name"], "TauCeti", key, f"pr:{number}",
+             {"url": d["url"], "doc": d["doc"], "file": d["file"], "new": d["new"]})
+
+    declarations = []
+    for k in order:
+        row = table[k]
+        if row["in"] == "Mathlib":
+            row["status"] = "unchecked"
+        else:
+            info = statements.get(row["name"])
+            if info is None:
+                row["status"] = "missing"
+            else:
+                row["status"] = "present"
+                row.update(_statement_view(info))
+        declarations.append(row)
+    # Named declarations come first, so a cut never drops what a credit claims.
+    cut = declarations[MAX_DECLARATIONS:]
+    declarations = declarations[:MAX_DECLARATIONS]
+    counts = {
+        "evidence": len(rows),
+        "pulls": len(pulls_seen),
+        "pulls_not_landed": sum(1 for r, _ in pulls_seen.values() if r["status"] == "not-landed"),
+        "pulls_without_declarations": sum(1 for r, _ in pulls_seen.values() if r["status"] == "no-declarations"),
+        "declarations": len(declarations),
+        "present": sum(1 for d in declarations if d["status"] == "present"),
+        "missing": sum(1 for d in declarations if d["status"] == "missing"),
+        "unchecked": sum(1 for d in declarations if d["status"] == "unchecked"),
+        "sorried": sum(1 for d in declarations if d.get("sorried")),
+        "cut_declarations": len(cut),
+        "truncated_pull_declarations": sum(r["truncated_declarations"] for r, _ in pulls_seen.values()),
+        "cut_statements": sum(1 for d in declarations if d.get("statement_cut")),
+    }
+    return {"schema": FACTS_SCHEMA, "plan_sha256": plan_sha256, "key": plan["key"],
+            "revision": revision, "evidence": rows, "declarations": declarations,
+            "cut": [{"name": d["name"], "in": d["in"]} for d in cut], "counts": counts}
+
+
+def read_facts(data, plan_sha256):
+    if not isinstance(data, dict) or data.get("schema") != FACTS_SCHEMA:
+        _fail(f"the facts file is not {FACTS_SCHEMA}")
+    if data.get("plan_sha256") != plan_sha256:
+        _fail("the facts file was made from another plan; run audit facts again")
+    return data
+
+
+# --- prompt -----------------------------------------------------------------------------------
+
+_FENCES = ("ROADMAP TEXT", "UNVERIFIED PR DESCRIPTION", "UNVERIFIED CREDIT NOTE", "DECLARATION STATEMENTS")
+
+
+def _fence_strings():
+    out = [FENCE, FENCE_END]
+    for label in _FENCES:
+        out += [f"-----BEGIN {label}-----", f"-----END {label}-----"]
+    return out
+
+
+def sanitize(text):
+    """Text that cannot close its own fence or carry a reserved marker for the model to copy."""
+    out = str(text)
+    for fence in _fence_strings():
+        out = out.replace(fence, "[fence]")
+    out = re.sub(r"-{5}(BEGIN|END) [A-Z ]+-{5}", "[fence]", out)
+    out = files.RESERVED_MARKER_RE.sub("[marker]", out)
+    return re.sub(r"\n{3,}", "\n\n", out).strip()
+
+
+def fenced(label, text, cap=None):
+    body = sanitize(text)
+    more = ""
+    if cap is not None and len(body) > cap:
+        more = f"\n[… {len(body) - cap} more characters cut]"
+        body = body[:cap]
+    return f"-----BEGIN {label}-----\n{body}{more}\n-----END {label}-----"
+
+
+def _context_text(value):
+    if value is None or value == "" or value == []:
+        return "(none)"
+    if isinstance(value, str):
+        return value
+    return "\n".join(v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, sort_keys=True)
+                     for v in value)
+
+
+def _statement_text(d):
+    head = " ".join([d["name"]] + [a["binder"] for a in d.get("args") or []])
+    return f"{head} : {d['type']}"
+
+
+def _declaration_lines(facts):
+    lines = []
+    for d in facts["declarations"]:
+        flags = [d["status"]]
+        if d.get("sorried"):
+            flags.append("sorried")
+        if d.get("statement_cut"):
+            flags.append(f"statement cut by {d['statement_cut']} characters")
+        origin = ", ".join(d["via"])
+        lines.append(f"### {d['name']} ({d['in']}; {'; '.join(flags)}; from {', '.join(d['evidence'])} via {origin})")
+        if d["status"] == "present":
+            lines.append(f"{d['kind']} in {d['module']}")
+            lines.append(_statement_text(d))
+            if d.get("doc"):
+                lines.append(f"Docstring: {d['doc']}")
+        elif d["status"] == "missing":
+            lines.append("Not in the library at this revision.")
+        else:
+            lines.append("A Mathlib declaration; its statement is not in the export.")
+        lines.append("")
+    return "\n".join(lines).strip()
+
+
+def _evidence_section(plan, facts):
+    by_key = {f"{r['kind']}:{r['ref']}": r for r in facts["evidence"]}
+    parts = []
+    for item in plan["evidence"]:
+        key = evidence_key(item)
+        row = by_key.get(key, {"pulls": [], "named": []})
+        if item["kind"] == "credit":
+            parts.append(f"### Credit `{item['ref']}` (kind `credit`, ref `{item['ref']}`)")
+            parts.append(f"Recorded by: {item['author'] or 'unknown'}.")
+        else:
+            parts.append(f"### Pull request #{item['ref']} (kind `marker`, ref `{item['ref']}`)")
+            parts.append(f"Opened by: {item['author'] or 'unknown'}.")
+            if item.get("markers"):
+                flags = "; ".join(f"fp {m.get('fp') or 'not recorded'}" + (", partial" if m["partial"] else "")
+                                  for m in item["markers"])
+                parts.append(f"Its target marker for this section: {flags}.")
+        for pull in row["pulls"]:
+            if pull["status"] == "not-landed":
+                parts.append(f"- Pull request #{pull['number']}: not landed on this revision's history.")
+            elif pull["status"] == "no-declarations":
+                parts.append(f"- Pull request #{pull['number']}: landed, but no declaration that exists at "
+                             "this revision is attributed to it.")
+            else:
+                more = (f" ({pull['truncated_declarations']} more not listed)"
+                        if pull["truncated_declarations"] else "")
+                parts.append(f"- Pull request #{pull['number']} added or revised: "
+                             f"{', '.join(pull['declarations']) or 'nothing listed'}{more}.")
+        if row["named"]:
+            parts.append("- Declarations the credit names: "
+                         + ", ".join(f"{d['name']} ({d['in']})" for d in row["named"]) + ".")
+        if item["kind"] == "credit":
+            if item.get("mathlib"):
+                parts.append("The credit's note on Mathlib material:")
+                parts.append(fenced("UNVERIFIED CREDIT NOTE", item["mathlib"], MAX_NOTE_CHARS))
+            if item.get("coverage"):
+                parts.append("The credit's account of how the evidence covers the section:")
+                parts.append(fenced("UNVERIFIED CREDIT NOTE", item["coverage"], MAX_NOTE_CHARS))
+        else:
+            if item.get("title"):
+                parts.append(f"Title, as its author wrote it: {sanitize(item['title'])[:200]}")
+            if item.get("body"):
+                parts.append("Its description, as its author wrote it:")
+                parts.append(fenced("UNVERIFIED PR DESCRIPTION", item["body"], MAX_BODY_CHARS))
+        parts.append("")
+    return "\n".join(parts).strip() or "No evidence is under review: judge the section alone."
+
+
+def _cuts(facts):
+    counts = facts["counts"]
+    lines = []
+    if counts["cut_declarations"]:
+        lines.append(f"- {counts['cut_declarations']} declaration(s) beyond the first {MAX_DECLARATIONS} "
+                     "are not listed.")
+    if counts["truncated_pull_declarations"]:
+        lines.append(f"- {counts['truncated_pull_declarations']} declaration(s) attributed to pull requests "
+                     f"beyond {facts_mod.MAX_DECLS_PER_PR} per pull request are not listed.")
+    if counts["cut_statements"]:
+        lines.append(f"- {counts['cut_statements']} statement(s) are cut at {MAX_STATEMENT_CHARS} characters.")
+    if not lines:
+        return ""
+    return "## What was cut\n\nThe material below is incomplete:\n\n" + "\n".join(lines) + "\n"
+
+
+def render_prompt(plan, facts, template):
+    material = plan["material"]
+    context = material["context"]
+    inherited = "\n\n".join(
+        f"{label}:\n\n" + fenced("ROADMAP TEXT", _context_text(context.get(part)))
+        for part, label in (("opening", "The roadmap's opening"),
+                            ("layer_introduction", "The introduction of its layer"),
+                            ("dependencies", "What it says about dependencies")))
+    needs = ""
+    if material.get("needs"):
+        needs = ("It depends on these sections, which are assessed on their own: "
+                 + ", ".join(f"`{n}`" for n in material["needs"]) + ".\n")
+    pins = ""
+    if material.get("lean"):
+        sigs = "\n\n".join(f"{x['name']}:\n{x['signature']}" for x in material["lean"])
+        scope = ("The roadmap says these pinned statements are the section's whole obligation."
+                 if material.get("pins_exhaustive") else
+                 "These pinned statements are part of the section's obligation, not all of it.")
+        pins = ("\nThe statements the section pins in `Suggested.lean`:\n\n"
+                + fenced("ROADMAP TEXT", sigs) + f"\n\n{scope}\n")
+    template_lines = ",\n".join(
+        f'    {{"kind": "{e["kind"]}", "ref": "{e["ref"]}", "supports": true}}' for e in plan["evidence"])
+    values = {
+        "__AREA__": plan["section"]["focus"],
+        "__KEY__": plan["key"],
+        "__FP__": plan["fp"],
+        "__FP_RULE__": str(plan["fp_rule"]),
+        "__REVISION__": plan["revision"],
+        "__REVISION_SHORT__": plan["revision"][:7],
+        "__MATHLIB__": plan["mathlib"],
+        "__CUTS__": _cuts(facts),
+        "__TITLE__": sanitize(material["title"]),
+        "__SECTION_TEXT__": fenced("ROADMAP TEXT", material["text"]),
+        "__CONTEXT__": inherited,
+        "__NEEDS__": needs,
+        "__PINS__": pins,
+        "__EVIDENCE__": _evidence_section(plan, facts),
+        "__DECLARATIONS__": (fenced("DECLARATION STATEMENTS", _declaration_lines(facts))
+                             if facts["declarations"] else "No declaration was found for the evidence."),
+        "__EVIDENCE_TEMPLATE__": template_lines,
+    }
+    pattern = re.compile("|".join(re.escape(k) for k in sorted(values, key=len, reverse=True)))
+    return pattern.sub(lambda m: values[m.group(0)], template)
+
+
+# --- check ------------------------------------------------------------------------------------
+
+def _refuse(message):
+    raise AnswerRefused(message)
+
+
+def answer_block(text):
+    """The one fenced block of an answer, which must be `json`."""
+    lines = list(_FENCE_LINE_RE.finditer(text))
+    if not lines:
+        _refuse("the answer has no fenced block; give one ```json block")
+    if len(lines) != 2:
+        _refuse(f"the answer must hold exactly one fenced block; it has {len(lines)} fence lines")
+    opening, closing = lines
+    if opening.group(1)[0] != "`" or opening.group(1) != closing.group(1) or closing.group(2).strip():
+        _refuse("the answer's block must be opened with ```json and closed with ```")
+    if opening.group(2).strip() != "json":
+        _refuse(f"the answer's block must be a json block, not {opening.group(2).strip() or 'unlabelled'}")
+    return text[opening.end():closing.start()]
+
+
+def _unique(pairs):
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            _refuse(f"the answer repeats the key {k!r}")
+        out[k] = v
+    return out
+
+
+def check_answer(plan, facts, text):
+    """The answer, validated; refuses with `AnswerRefused` naming the first problem."""
+    raw = answer_block(text)
+    try:
+        answer = json.loads(raw, object_pairs_hook=_unique)
+    except ValueError as exc:
+        _refuse(f"the answer's block is not valid JSON: {exc}")
+    if not isinstance(answer, dict):
+        _refuse("the answer's block must hold one JSON object")
+    extra, missing = sorted(set(answer) - ANSWER_KEYS), sorted(ANSWER_KEYS - set(answer))
+    if extra:
+        _refuse(f"the answer has unknown key(s): {', '.join(extra)}")
+    if missing:
+        _refuse(f"the answer is missing key(s): {', '.join(missing)}")
+    verdict = answer["verdict"]
+    if verdict not in assessments.VERDICTS:
+        _refuse(f"verdict must be one of {', '.join(assessments.VERDICTS)}, got {verdict!r}")
+
+    planned = {evidence_key(e): e for e in plan["evidence"]}
+    judgments = answer["evidence"]
+    if not isinstance(judgments, list):
+        _refuse("evidence must be a list of judgments")
+    seen = {}
+    for j in judgments:
+        if not isinstance(j, dict) or set(j) != JUDGMENT_KEYS:
+            _refuse("each evidence judgment is an object with exactly kind, ref and supports")
+        key = f"{j['kind']}:{j['ref']}"
+        if key not in planned:
+            _refuse(f"the answer judges evidence {key}, which is not under review")
+        if key in seen:
+            _refuse(f"the answer judges evidence {key} twice")
+        if j["supports"] not in (True, False, None):
+            _refuse(f"supports for {key} must be true, false or null")
+        seen[key] = j["supports"]
+    unjudged = sorted(set(planned) - set(seen))
+    if unjudged:
+        _refuse(f"the answer does not judge evidence {', '.join(unjudged)}")
+    values = set(seen.values())
+    if verdict == "confirms":
+        if True not in values:
+            _refuse("a confirms verdict needs at least one piece of evidence with supports true")
+        if None in values:
+            _refuse("a confirms verdict judges every piece of evidence true or false, not null")
+    elif verdict in ("rejects", "incomplete"):
+        if verdict == "rejects" and not seen:
+            _refuse("a rejects verdict needs evidence to reject, and none is under review")
+        if values - {False}:
+            _refuse(f"a {verdict} verdict gives every piece of evidence supports false")
+    elif values - {None}:
+        _refuse("a not-assessed verdict gives every piece of evidence supports null")
+
+    names = answer["declarations"]
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        _refuse("declarations must be a list of declaration names")
+    if len(set(names)) != len(names):
+        _refuse("the answer names a declaration twice")
+    if len(names) > MAX_DECLARATIONS:
+        _refuse(f"the answer names {len(names)} declarations; at most {MAX_DECLARATIONS}")
+    by_name = {}
+    for d in facts["declarations"]:
+        by_name.setdefault(d["name"], []).append(d)
+    relied = []
+    for name in names:
+        found = by_name.get(name)
+        if not found:
+            _refuse(f"the answer relies on {name}, which is not among the declarations given")
+        if len(found) > 1:
+            _refuse(f"{name} is listed in both libraries; the answer cannot say which it relies on")
+        d = found[0]
+        if d["status"] == "missing":
+            _refuse(f"the answer relies on {name}, which is missing at this revision")
+        relied.append(d)
+    if verdict == "confirms":
+        if not relied:
+            _refuse("a confirms verdict names at least one declaration it relied on")
+        sorried = [d["name"] for d in relied if d.get("sorried")]
+        if sorried:
+            _refuse(f"a confirms verdict relies on sorried declaration(s): {', '.join(sorried)}")
+    try:
+        assessments.check_reason(answer["reason"])
+    except files.FormatError as exc:
+        _refuse(f"reason: {exc}")
+    return {"verdict": verdict, "judgments": seen, "declarations": relied, "reason": answer["reason"]}
+
+
+# --- apply ------------------------------------------------------------------------------------
+
+def _record_declarations(relied):
+    out = []
+    for d in relied:
+        entry = {"name": d["name"], "in": d["in"]}
+        if d["in"] == "TauCeti" and d.get("statement_sha256"):
+            entry["statement_sha256"] = d["statement_sha256"]
+        out.append(entry)
+    return out
+
+
+def records_for(plan, checked, auditor, at):
+    """`[(record, reason)]` for a checked answer. A confirms answer that also found some evidence
+    insufficient gives a second record, rejecting that evidence."""
+    authors = {evidence_key(e): e.get("author") for e in plan["evidence"]}
+    judged = [e for e in plan["evidence"] if evidence_key(e) in checked["judgments"]]
+    verdict = checked["verdict"]
+    if verdict == "confirms":
+        groups = [("confirms", [e for e in judged if checked["judgments"][evidence_key(e)] is True]),
+                  ("rejects", [e for e in judged if checked["judgments"][evidence_key(e)] is False])]
+    else:
+        groups = [(verdict, judged)]
+    declarations = _record_declarations(checked["declarations"])
+    out = []
+    for v, items in groups:
+        if v == "rejects" and verdict == "confirms" and not items:
+            continue
+        evidence = [{"kind": e["kind"], "ref": e["ref"]} for e in items]
+        independent = assessments.independence((authors[evidence_key(e)] for e in items), auditor)
+        record = assessments.make_record(
+            focus=plan["section"]["focus"], slug=plan["section"]["id"], fp=plan["fp"],
+            fp_rule=plan["fp_rule"], roadmap_commit=plan["roadmap_commit"], revision=plan["revision"],
+            mathlib=plan["mathlib"], verdict=v, auditor=auditor, at=at, reason=checked["reason"],
+            evidence=evidence, independent=independent, declarations=declarations)
+        out.append((record, checked["reason"]))
+    return out
+
+
+def branch_name(plan):
+    return f"assess/{plan['revision'][:7]}/{plan['section']['focus']}"
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def write_records(plan, entries, roadmap_dir):
+    """Append `entries` to the area's `ASSESSMENTS.md` in `roadmap_dir`. Returns the path written,
+    relative to `roadmap_dir`."""
+    from .plan import discover_areas
+
+    area = plan["section"]["focus"]
+    rel = discover_areas(roadmap_dir).get(area)
+    if rel is None:
+        _fail(f"{area} is not a roadmap in {roadmap_dir} (no README.md)")
+    if not window.has_commit(roadmap_dir, plan["roadmap_commit"]) \
+            or not window.is_ancestor(roadmap_dir, plan["roadmap_commit"], "HEAD"):
+        _fail(f"roadmap commit {plan['roadmap_commit'][:7]} is not in the checkout's history at HEAD")
+    path = pathlib.Path(roadmap_dir) / rel / assessments.FILENAME
+    old = path.read_text(encoding="utf-8") if path.exists() else None
+    new = (old if old is not None else assessments.new_file(area)) + "".join(
+        assessments.render_record(r, reason) for r, reason in entries)
+    try:
+        assessments.appended(area, old, new)
+    except files.FormatError as exc:
+        _fail(f"{rel}/{assessments.FILENAME}: {exc}")
+    path.write_text(new, encoding="utf-8")
+    return f"{rel}/{assessments.FILENAME}"
