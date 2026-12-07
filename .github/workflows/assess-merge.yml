@@ -10,7 +10,7 @@ name: assess-merge
 #   validate  default token, read-only. Collects the pull request pinned to two immutable SHAs and
 #             runs progress.assess_gate. Never checks out or executes pull-request content.
 #   merge     needs: validate. Mints the App token and writes the one validated blob into `main` by
-#             compare-and-swap, then closes the pull request.
+#             compare-and-swap, then closes the pull request if its head is still the validated one.
 
 on:
   workflow_call:
@@ -265,8 +265,8 @@ jobs:
                     | gh api -X POST "repos/$REPO/git/trees" --input - --jq .sha)"
             area="${dir##*/}"
             commit="$(gh api -X POST "repos/$REPO/git/commits" \
-              -f message="$(printf 'assessments: %s\n\nValidated head %s against main %s.\nCloses #%s.' \
-                              "$area" "$(field head_sha)" "$validated_main" "$pr")" \
+              -f message="$(printf 'assessments: %s\n\nValidated head %s of #%s against main %s.' \
+                              "$area" "$(field head_sha)" "$pr" "$validated_main")" \
               -f tree="$tree" -f parents[]="$base" --jq .sha)"
             if [ "$HOLD_WHILE_QUEUE_BUSY" = "true" ]; then
               if ! queue="$(queue_state)"; then
@@ -300,27 +300,63 @@ jobs:
           if [ "$landed" = true ]; then
             echo "commit=$commit" >> "$GITHUB_OUTPUT"
             echo "pr=$pr" >> "$GITHUB_OUTPUT"
-            printf 'main advanced to %s with %s\n' "${commit:0:7}" "$path"
+            echo "head=$(field head_sha)" >> "$GITHUB_OUTPUT"
+            printf 'main advanced to %s with %s as validated at head %s\n' \
+              "${commit:0:7}" "$path" "$(field head_sha | cut -c1-7)"
           fi
 
-      - name: Close the pull request now its content has landed
+      # The head can move after the landing step last read it, and closing takes no expected head.
+      # So the pull request is closed only while its head is the validated one, re-read after the
+      # close; a head that moved meanwhile is reopened. A newer head is left open to go through the
+      # gate: as a push, or the reopen, offers it again. A push after the close took effect does
+      # not move a closed pull request's head, so nothing of it was taken as landed.
+      - name: Close the pull request if the head that landed is still its head
         if: steps.land.outputs.landed == 'true'
         env:
           GH_TOKEN: ${{ steps.token.outputs.token }}
           REPO: ${{ github.repository }}
           PR: ${{ steps.land.outputs.pr }}
           COMMIT: ${{ steps.land.outputs.commit }}
+          VALIDATED_HEAD: ${{ steps.land.outputs.head }}
         run: |
           set +e -uo pipefail
-          for attempt in 1 2 3; do
-            state="$(gh pr view "$PR" --repo "$REPO" --json state --jq .state || echo UNKNOWN)"
-            [ "$state" = CLOSED ] || [ "$state" = MERGED ] && break
-            gh pr close "$PR" --repo "$REPO" \
-              --comment "Landed on \`main\` as $COMMIT by compare-and-swap of the validated file." || true
+          say() {
+            printf '%s\n' "$1" > note.md
+            gh pr comment "$PR" --repo "$REPO" --body-file note.md \
+              || echo "::warning title=comment not posted::could not comment on #$PR"
+          }
+          newer="\`main\` now holds this pull request's assessments as validated at head $VALIDATED_HEAD, landed as $COMMIT. The head has moved since, and what it adds was not landed; the pull request stays open for its current head to go through the gate."
+          closing=false
+          for attempt in 1 2 3 4; do
+            if ! now="$(gh api "repos/$REPO/pulls/$PR" --jq '.state + " " + .head.sha')"; then
+              sleep "$attempt"; continue
+            fi
+            state="${now%% *}"; head="${now#* }"
+            if [ "$head" != "$VALIDATED_HEAD" ] && [ "$state" = open ]; then
+              echo "::notice title=left open::#$PR moved to ${head:0:7} after ${VALIDATED_HEAD:0:7} was validated"
+              say "$newer"
+              exit 0
+            fi
+            if [ "$head" != "$VALIDATED_HEAD" ] && [ "$closing" = false ]; then
+              echo "::notice::#$PR was closed at ${head:0:7} by someone else; leaving it"
+              exit 0
+            fi
+            if [ "$head" != "$VALIDATED_HEAD" ]; then
+              if gh pr reopen "$PR" --repo "$REPO"; then
+                echo "::warning title=reopened::#$PR moved to ${head:0:7} while it was being closed"
+                say "$newer"
+                exit 0
+              fi
+              echo "::error title=newer head closed::#$PR moved to ${head:0:7} while it was being closed and could not be reopened"
+              exit 1
+            fi
+            if [ "$state" = closed ]; then
+              say "Landed on \`main\` as $COMMIT by compare-and-swap of the file validated at head $VALIDATED_HEAD."
+              exit 0
+            fi
+            gh pr close "$PR" --repo "$REPO" || true
+            closing=true
             sleep "$attempt"
           done
-          state="$(gh pr view "$PR" --repo "$REPO" --json state --jq .state || echo UNKNOWN)"
-          if [ "$state" != CLOSED ] && [ "$state" != MERGED ]; then
-            echo "::error title=pull request stranded::#$PR is $state but its content landed as $COMMIT"
-            exit 1
-          fi
+          echo "::error title=pull request stranded::#$PR is '${now:-unreadable}' but its head ${VALIDATED_HEAD:0:7} landed as $COMMIT"
+          exit 1

@@ -1,5 +1,5 @@
 """The gate workflows' own shell: judging a list of reports, landing those allowed in one commit, and
-landing an allowed assessment update.
+landing an allowed assessment update and closing its pull request.
 
 The `run:` blocks of `merge.yml` and `assess-merge.yml` are taken from the files and run as they stand, with `gh` and the
 validator's interpreter replaced by stand-ins on a repository held in a JSON file: commits, trees,
@@ -108,11 +108,24 @@ def pull(n):
              "base": {"ref": "main", "repo": {"full_name": "TauCetiProject/TauCetiRoadmap"}}}
     for key, value in s.get("pulls", {}).get(str(n), {}).items():
         found[key] = dict(found[key], **value) if isinstance(value, dict) else value
+    if s["prs"].get(str(n)) == "CLOSED":
+        found["state"] = "closed"
     return found
+
+
+def push(n):
+    """A new head arrives on pull request `n`, as when its author pushes."""
+    s.setdefault("pulls", {}).setdefault(str(n), {})["head"] = {"sha": "1" * 40}
 
 
 if args[0] == "pr":
     s["calls"].append(args[:3])
+    if args[1] == "close" and s.get("push_on_close") == args[2]:
+        push(args[2])
+    if args[1] == "reopen":
+        if s.get("reopen_fails"):
+            fail("gh: Could not reopen (HTTP 422)")
+        s["prs"][args[2]] = "OPEN"
     if args[1] == "view":
         out({"state": s["prs"].get(args[2], "OPEN"), "headRepositoryOwner": {"login": "fork"},
              "headRepository": {"name": "TauCetiRoadmap"}, "headRefName": "progress/x",
@@ -188,6 +201,8 @@ if rest == "git/commits":
 if rest == "git/refs/heads/main":
     f = fields()
     assert f["force"] == "false", f
+    if s.get("push_on_swap"):  # after the last check of the head, before the swap
+        push(s.pop("push_on_swap"))
     if s.get("race"):  # something else lands first, once
         s["main"] = s.pop("race")
     if f["sha"] == s["main"] or s["main"] not in history(f["sha"]):
@@ -594,9 +609,10 @@ def test_an_assessment_lands_by_compare_and_swap():
     assert proc.returncode == 0 and out["landed"] == "true", proc.stdout + proc.stderr
     commit, tree = repo.tip()
     assert commit["parents"] == [m0] and repo.state["moves"] == 1 and out["commit"] == repo.state["main"]
-    assert commit["message"] == (f"assessments: Alpha\n\nValidated head {a['head_sha']} against main {m0}.\n"
-                                 "Closes #7."), commit["message"]
+    assert commit["message"] == f"assessments: Alpha\n\nValidated head {a['head_sha']} of #7 against main {m0}.", \
+        commit["message"]
     assert tree["TauCetiRoadmap/Alpha/ASSESSMENTS.md"] == a["blob"] and out["pr"] == "7"
+    assert out["head"] == a["head_sha"]
     assert tree["TauCetiRoadmap/Beta/README.md"] == Repo.sha("readmeBeta")
 
 
@@ -687,11 +703,66 @@ def test_the_assessment_write_job_refuses_what_is_not_one_assessments_file():
         assert proc.returncode != 0 and "landed" not in out and repo.state["moves"] == 0, (bad, proc.stdout)
 
 
+CLOSE_ASSESSMENT = "Close the pull request if the head that landed is still its head"
+
+
+def land_and_close(repo, allowed):
+    """The landing step, then the closing step on its outputs, as the `merge` job runs them."""
+    proc, out = repo.land_assessment(allowed)
+    assert proc.returncode == 0 and out["landed"] == "true", proc.stdout + proc.stderr
+    return repo.run(CLOSE_ASSESSMENT, ASSESS_WORKFLOW, PR=out["pr"], COMMIT=out["commit"],
+                    VALIDATED_HEAD=out["head"])
+
+
 def test_a_landed_assessment_pull_request_is_closed():
     repo = Repo()
-    proc, _ = repo.run("Close the pull request now its content has landed", ASSESS_WORKFLOW,
-                       PR="9", COMMIT="f" * 40)
+    proc, _ = land_and_close(repo, repo.assessment(9, "Alpha"))
     assert proc.returncode == 0 and repo.state["prs"] == {"9": "CLOSED"}, proc.stdout + proc.stderr
+    assert repo.state["comments"]["9"].startswith(f"Landed on `main` as {repo.state['main']} ")
+    # Closed already, at the head that landed: nothing to do but say so.
+    repo.state["calls"] = []
+    proc, _ = repo.run(CLOSE_ASSESSMENT, ASSESS_WORKFLOW, PR="9", COMMIT="f" * 40, VALIDATED_HEAD=Repo.sha("head9"))
+    assert proc.returncode == 0 and not any(c[:2] == ["pr", "close"] for c in repo.state["calls"]), proc.stdout
+
+
+def test_a_head_that_moved_after_the_last_check_is_left_open():
+    """The head moves after the landing step's last look at it and before `main` moves: the
+    validated blob lands, and the pull request holding the newer head stays open."""
+    repo = Repo()
+    a = repo.assessment(9, "Alpha")
+    repo.state["push_on_swap"] = "9"
+    proc, _ = land_and_close(repo, a)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert repo.tip()[1]["TauCetiRoadmap/Alpha/ASSESSMENTS.md"] == a["blob"]
+    assert repo.state["prs"].get("9") != "CLOSED" and not any(c[:2] == ["pr", "close"] for c in repo.state["calls"])
+    assert "left open::#9 moved to 1111111" in proc.stdout, proc.stdout
+    note = repo.state["comments"]["9"]
+    assert f"validated at head {a['head_sha']}" in note and "stays open" in note and "Landed" not in note, note
+
+
+def test_a_head_that_moves_while_closing_is_reopened():
+    repo = Repo()
+    a = repo.assessment(9, "Alpha")
+    repo.state["push_on_close"] = "9"
+    proc, _ = land_and_close(repo, a)
+    assert proc.returncode == 0 and repo.state["prs"]["9"] == "OPEN", proc.stdout + proc.stderr
+    assert ["pr", "reopen", "9"] in repo.state["calls"] and "reopened::#9 moved to 1111111" in proc.stdout
+    assert "stays open" in repo.state["comments"]["9"]
+    # A reopen that is refused leaves a closed newer head, which needs a human.
+    repo = Repo()
+    repo.state.update(push_on_close="9", reopen_fails=True)
+    proc, _ = land_and_close(repo, repo.assessment(9, "Alpha"))
+    assert proc.returncode == 1 and "newer head closed::#9" in proc.stdout, proc.stdout
+    assert "9" not in repo.state.get("comments", {})
+
+
+def test_a_pull_request_closed_elsewhere_at_another_head_is_left_alone():
+    repo = Repo()
+    repo.state["prs"] = {"9": "CLOSED"}
+    repo.state["pulls"] = {"9": {"head": {"sha": "1" * 40}}}
+    proc, _ = repo.run(CLOSE_ASSESSMENT, ASSESS_WORKFLOW, PR="9", COMMIT="f" * 40, VALIDATED_HEAD=Repo.sha("head9"))
+    assert proc.returncode == 0 and "by someone else" in proc.stdout, proc.stdout
+    assert repo.state["prs"]["9"] == "CLOSED" and "comments" not in repo.state
 
 
 for _name, _fn in sorted(globals().items()):

@@ -388,6 +388,16 @@ valid as the first, so there is no interval between updates, no cursor or window
 that has to advance. What lands is the validated blob written into current `main` by
 compare-and-swap, as for reports.
 
+The pull request's head can still move after the last check before the swap, so what landed is
+the head that was validated, and the commit says so (`Validated head H of #N against main M`, with
+no closing keyword). After the swap the pull request is re-read: it is closed only while its head is
+H, and re-read after closing, since a close cannot name the head it expects. A head that moved
+before the close leaves the pull request open with a comment saying which head landed; one that
+moved while it was being closed is reopened, and a refused reopen fails the run. Either way the
+newer head goes through the gate on its own run (its push or the reopen offers it; a run that
+judged it before the swap finds `main` changed and leaves it open to be offered again). A push that
+arrives after the close took effect does not move a closed pull request's head.
+
 An update waits behind a busy merge queue, as reports do. With `hold_while_queue_busy`,
 `assess-merge.yml` reads the queue on `main` directly before every swap, through `merge.yml`'s own
 reader (`.github/scripts/merge_queue.sh`). While the queue holds an entry enqueued less than
