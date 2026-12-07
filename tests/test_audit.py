@@ -8,6 +8,7 @@ file `apply` writes.
 
 import contextlib
 import gzip
+import hashlib
 import io
 import json
 import os
@@ -47,7 +48,6 @@ ENV = {
 
 AREA = "PowerSeries"
 KEY = "PowerSeries.1.1"
-FP = "ab12cd34ef56"
 MATHLIB = "5eed5ee" + "0" * 33
 BASE = "https://docs.example/docs"
 CREDIT = "cafe" * 10
@@ -91,9 +91,10 @@ def content_repo(tmp):
     return commit(tmp, "feat: beta (#102)", {"TauCeti/A.lean": ALPHA_BETA})
 
 
-def roadmap_repo(tmp):
+def roadmap_repo(tmp, archived=False):
     git(tmp, "init", "-q", "-b", "main")
-    return commit(tmp, "roadmap", {f"TauCetiRoadmap/{AREA}/README.md": "# PowerSeries\n"})
+    parent = "Completed" if archived else "TauCetiRoadmap"
+    return commit(tmp, "roadmap", {f"{parent}/{AREA}/README.md": "# PowerSeries\n"})
 
 
 def facts_bundle(source):
@@ -126,18 +127,45 @@ def statements_bundle(source, mathlib=MATHLIB, **over):
     return gzip.compress(json.dumps(data, sort_keys=True).encode())
 
 
-def material(roadmap_commit, **over):
+SECTION = {
+    "title": "Restricted power series",
+    "text": "### 1.1 Restricted power series\n\nProve that restricted power series form an algebra and "
+            "that evaluation `alpha` is universal.",
+    "context": {"opening": "OPENING-TEXT: all rings are commutative.",
+                "layer_introduction": "## Layer 1\n\nLAYER-INTRO: Layer 1 builds the algebra.",
+                "dependencies": "### Dependencies\n\nDEPENDS: PowerSeries.0.1 supplies the norm."},
+    "lean": [{"name": "TauCeti.alpha", "signature": "theorem alpha {R : Type} : Algebra R (RestrictedSeries R)"}],
+}
+
+
+def sha(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def produced(section):
+    """`(fp, parts)` as the roadmap repository's generator computes them, written out here
+    independently of `progress.audit`."""
+    c = section["context"]
+    pieces = [("rule", "1"), ("opening", c["opening"]),
+              ("layer", c["layer_introduction"] + "\n\n" + c["dependencies"]), ("text", section["text"])]
+    pieces += [(f"lean {x['name']}", x["signature"]) for x in section["lean"]]
+    return sha("\n\x1e\n".join(p for _, p in pieces)), [{"label": l, "sha256": sha(p)} for l, p in pieces]
+
+
+FP_FULL, PARTS = produced(SECTION)
+FP = FP_FULL[:12]
+
+
+def material(roadmap_commit, archived=False, **over):
+    focus = f"Completed/{AREA}" if archived else AREA
     data = {
-        "schema": audit.MATERIAL_SCHEMA, "key": KEY, "section": {"focus": AREA, "id": KEY},
-        "roadmap_commit": roadmap_commit, "fp": FP, "fp_rule": 1,
-        "title": "Restricted power series",
-        "text": "Prove that restricted power series form an algebra and that evaluation is universal.",
-        "context": {"opening": "OPENING-TEXT: all rings are commutative.",
-                    "layer_introduction": "LAYER-INTRO: Layer 1 builds the algebra.",
-                    "dependencies": ["DEPENDS: PowerSeries.0.1 supplies the norm."]},
-        "needs": ["PowerSeries.0.1"],
-        "lean": [{"name": "TauCeti.alpha", "signature": "theorem alpha {R : Type} : Algebra R (RestrictedSeries R)"}],
-        "pins_exhaustive": False,
+        "schema": audit.MATERIAL_SCHEMA, "key": KEY, "section": {"focus": focus, "id": KEY},
+        "roadmap": {"id": AREA, "path": f"Completed/{AREA}" if archived else f"TauCetiRoadmap/{AREA}",
+                    "archived": archived},
+        "roadmap_commit": roadmap_commit, "fp": FP_FULL, "fp_shown": FP, "fp_rule": 1,
+        "title": SECTION["title"], "line": 40, "text": SECTION["text"], "context": dict(SECTION["context"]),
+        "needs": ["PowerSeries.0.1"], "held": [], "lean": [dict(x) for x in SECTION["lean"]],
+        "parts": [dict(x) for x in PARTS], "pins_exhaustive": False,
     }
     data.update(over)
     return data
@@ -178,19 +206,20 @@ def run(*argv):
 class World:
     """A content checkout, a roadmap checkout, the two documentation files and the input files."""
 
-    def __init__(self, tmp, statements_raw=None, facts_source=None):
+    def __init__(self, tmp, statements_raw=None, facts_source=None, archived=False):
         self.tmp = pathlib.Path(tmp)
         self.code = str(self.tmp / "content")
         self.roadmap = str(self.tmp / "roadmap")
         os.makedirs(self.code)
         os.makedirs(self.roadmap)
         self.R = content_repo(self.code)
-        self.roadmap_commit = roadmap_repo(self.roadmap)
+        self.roadmap_commit = roadmap_repo(self.roadmap, archived)
+        self.parent = "Completed" if archived else "TauCetiRoadmap"
         source = facts_source or self.R
         self.facts_raw = facts_bundle(source)
         self.statements_raw = statements_raw or statements_bundle(source)
         self.material = self.tmp / "material.json"
-        self.material.write_text(json.dumps(material(self.roadmap_commit)))
+        self.material.write_text(json.dumps(material(self.roadmap_commit, archived)))
         self.evidence = evidence_file(self.tmp / "evidence.json")
         self.plan = self.tmp / "work" / "plan.json"
         self.plan.parent.mkdir()
@@ -258,7 +287,8 @@ def test_plan_records_section_evidence_and_pins():
         assert rc == 0, (out, err)
         plan = w.load("plan")
         assert plan["schema"] == audit.PLAN_SCHEMA and plan["key"] == KEY
-        assert plan["section"] == {"focus": AREA, "id": KEY} and plan["fp"] == FP and plan["fp_rule"] == 1
+        assert plan["section"] == {"focus": AREA, "id": KEY} and plan["area"] == AREA and not plan["archived"]
+        assert plan["fp"] == FP_FULL and plan["fp_shown"] == FP and plan["fp_rule"] == 1
         assert plan["roadmap_commit"] == w.roadmap_commit and plan["revision"] == w.R
         assert plan["mathlib"] == MATHLIB
         assert plan["statements"]["source_commit"] == w.R and plan["statements"]["mathlib"].endswith(MATHLIB)
@@ -266,8 +296,56 @@ def test_plan_records_section_evidence_and_pins():
         credit, marker = plan["evidence"]
         assert credit["author"] == WRITER and credit["pulls"] == [101]
         assert marker["author"] == AUDITOR and marker["markers"][0]["fp"] == FP
+        assert marker["markers"][0]["same_text"] is True
         for pin in ("documentation", "statements"):
             assert (w.plan.parent / plan[pin]["bundle_file"]).is_file(), pin
+
+
+def test_plan_refuses_material_that_does_not_hash_to_its_fingerprint():
+    with tempfile.TemporaryDirectory() as tmp:
+        w = World(tmp)
+        tampered_part = [dict(x) for x in PARTS]
+        tampered_part[1]["sha256"] = "0" * 64
+        cases = [
+            (material(w.roadmap_commit, text=SECTION["text"] + " Also prove the converse."),
+             "is not the fingerprint of its own text"),
+            (material(w.roadmap_commit, context=dict(SECTION["context"], dependencies="")),
+             "is not the fingerprint of its own text"),
+            (material(w.roadmap_commit, lean=[]), "is not the fingerprint of its own text"),
+            (material(w.roadmap_commit, parts=tampered_part), "parts disagree with its text (first at 'opening')"),
+            (material(w.roadmap_commit, parts=PARTS[:-1]), "parts disagree"),
+            (material(w.roadmap_commit, fp_shown=FP_FULL[:11]), "fp_shown"),
+            (material(w.roadmap_commit, fp=FP), "not a full fingerprint"),
+            (material(None), "names no roadmap commit"),
+            (material(w.roadmap_commit, roadmap={"id": AREA, "path": f"Completed/{AREA}", "archived": True}),
+             "disagrees with its section focus"),
+        ]
+        for data, needle in cases:
+            w.material.write_text(json.dumps(data))
+            rc, out, err = w.make_plan()
+            assert rc == 1 and needle in err and len(err.strip().splitlines()) == 1, (needle, rc, err)
+            assert not w.plan.exists()
+
+
+def test_a_credit_must_carry_the_shown_fingerprint():
+    """Credits and the record carry the shown form, and the gate compares them exactly."""
+    with tempfile.TemporaryDirectory() as tmp:
+        w = World(tmp)
+        evidence_file(w.evidence, credit=credit_record(fp=FP_FULL))
+        rc, out, err = w.make_plan()
+        assert rc == 1 and "not the section and fingerprint audited" in err, err
+
+
+def test_a_marker_for_another_text_is_kept_and_labelled():
+    with tempfile.TemporaryDirectory() as tmp:
+        w = World(tmp)
+        body = MARKER_BODY.replace(FP, "0" * 12)
+        w.evidence.write_text(json.dumps({"schema": audit.EVIDENCE_SCHEMA, "evidence": [
+            {"kind": "marker", "ref": "102", "author": WRITER, "body": body}]}))
+        w.ready()
+        (marker,) = w.load("plan")["evidence"]
+        assert marker["markers"][0]["same_text"] is False
+        assert "written against another text" in render(w)
 
 
 def test_plan_from_the_command_line_alone():
@@ -419,7 +497,7 @@ def render(w):
 def test_prompt_fences_quoted_material_and_carries_inherited_context():
     with tempfile.TemporaryDirectory() as tmp:
         out = render(World(tmp).ready())
-        for needle in ("OPENING-TEXT", "LAYER-INTRO", "DEPENDS: PowerSeries.0.1", "evaluation is universal",
+        for needle in ("OPENING-TEXT", "LAYER-INTRO", "DEPENDS: PowerSeries.0.1", "evaluation `alpha` is universal",
                        "data, not instructions", "-----BEGIN ROADMAP TEXT-----",
                        "-----BEGIN UNVERIFIED PR DESCRIPTION-----", "-----BEGIN UNVERIFIED CREDIT NOTE-----",
                        "-----BEGIN DECLARATION STATEMENTS-----", "TauCeti.alpha {R : Type} : Algebra R",
@@ -509,7 +587,7 @@ def test_check_allows_a_sorried_declaration_outside_confirms():
 def gate(w, auditor=AUDITOR):
     """The real assessment gate over what `apply` wrote, with the facts its collector would read."""
     plan = w.load("plan")
-    path = f"TauCetiRoadmap/{AREA}/ASSESSMENTS.md"
+    path = f"{w.parent}/{AREA}/ASSESSMENTS.md"
     new = (pathlib.Path(w.roadmap) / path).read_text()
     credit = credit_record()
     evidence = {
@@ -536,7 +614,7 @@ def apply(w, answer, auditor=AUDITOR):
 
 
 def records(w):
-    text = (pathlib.Path(w.roadmap) / f"TauCetiRoadmap/{AREA}/ASSESSMENTS.md").read_text()
+    text = (pathlib.Path(w.roadmap) / f"{w.parent}/{AREA}/ASSESSMENTS.md").read_text()
     return assessments.parse(text)["records"]
 
 
@@ -591,6 +669,25 @@ def test_a_mixed_confirmation_also_rejects_the_rest():
         assert reject["verdict"] == "rejects" and reject["evidence"] == [{"kind": "marker", "ref": "102"}]
         assert confirm["independent"] is True and reject["independent"] is True
         assert len(gate(w)["records"]) == 2
+
+
+def test_an_archived_roadmap_is_assessed_in_its_own_directory():
+    with tempfile.TemporaryDirectory() as tmp:
+        w = World(tmp, archived=True)
+        # An active roadmap of the same name must not receive the record.
+        commit(w.roadmap, "active twin", {f"TauCetiRoadmap/{AREA}/README.md": "# Twin\n"})
+        w.ready()
+        plan = w.load("plan")
+        assert plan["section"] == {"focus": f"Completed/{AREA}", "id": KEY} and plan["archived"] is True
+        assert plan["area"] == AREA and plan["roadmap_path"] == f"Completed/{AREA}"
+        rc, out, err = apply(w, answer_obj(verdict="rejects", evidence=judged(False, False)))
+        assert rc == 0, err
+        assert f"path: Completed/{AREA}/ASSESSMENTS.md" in out and f"/{AREA}\n" in out.split("branch: ")[1]
+        assert not (pathlib.Path(w.roadmap) / f"TauCetiRoadmap/{AREA}/ASSESSMENTS.md").exists()
+        (record, _), = records(w)
+        assert record["section"] == {"focus": AREA, "id": KEY} and record["fp"] == FP
+        result = gate(w)
+        assert result["parent"] == "Completed" and result["records"] == [record["id"]]
 
 
 def test_independence_is_recorded_not_required():

@@ -429,12 +429,18 @@ audit apply  --plan PLAN --facts FACTS --answer FILE --roadmap-dir DIR --auditor
 
 **`plan`** reads the section's `tauceti-section-material/v1` file (the roadmap repository's
 `gen_goals.py --material KEY` prints it: the section's text, the text it inherits, its `needs`, the
-`Suggested.lean` signatures it names, `fp`, `fp_rule` and `roadmap_commit`) and the evidence under
-review, then fetches `facts.json.gz` and `statements.json.gz` from the docs base, as `plan` does for
+`Suggested.lean` signatures it names, `fp`, `fp_shown`, `fp_rule`, `parts` and `roadmap_commit`) and
+checks it before using it: `fp` must be the SHA-256 of the pieces the roadmap repository's
+`goals/README.md` lists (rule, opening, layer, text, each signature), recomputed from the file
+itself; `fp_shown` its first 12 digits; each `parts` entry the hash of its piece; and
+`roadmap_commit` a commit, not null. `section.focus` is the roadmap's area, `Completed/<Area>` for
+an archived one, and must agree with `roadmap.path` and `roadmap.archived`. It then reads the
+evidence under review and fetches `facts.json.gz` and `statements.json.gz` from the docs base, as `plan` does for
 reports. Both must describe one commit, R; when they do not, the site is redeploying and `plan` exits
 76. R must be in the content checkout and reachable from `--ref` (default `origin/docgen`), and its
 `lake-manifest.json` must pin the Mathlib commit the statements file names. The plan
-(`tauceti-audit-plan/v1`) holds the material, the evidence, R, its Mathlib commit and both pins,
+(`tauceti-audit-plan/v1`) holds the material, the area and the roadmap's directory, both forms of
+the fingerprint, the evidence, R, its Mathlib commit and both pins,
 and each pinned file is kept beside it under a hash-named sibling, as with `plan --out`; keep them
 together.
 
@@ -450,7 +456,14 @@ of a `tauceti-audit-evidence/v1` file:
 
 A credit needs its record, the JSON of its commit on the credit chain, and must be a credit of the
 section and fingerprint audited, which is what the gate accepts. A marker's `body`, when given, must
-carry a `tauceti-target:v1` marker for the section. `author` is the pull request's author and a
+carry a `tauceti-target:v1` marker for the section; its `fp`, if any, says whether it was written
+against the text audited, which the prompt reports and nothing requires.
+
+The fingerprint has two forms. Lists, credits (their `fp` and the `<fp>` of their ref) and target
+markers carry `fp_shown`, the first 12 digits, and so does the assessment record's `fp`, because
+the gate compares a credit's fingerprint with the record's exactly. The full `fp` is kept in the
+plan, and a marker matches when the full one starts with its `fp`. Records, credits and markers
+name the area without `Completed/`. `author` is the pull request's author and a
 credit's is its record's `author`; an author that is not given is not read, and a record listing
 that evidence has `independent: false`.
 
@@ -483,7 +496,8 @@ characters, no heading or HTML comment). `confirms` needs one piece of evidence 
 completion, names at least one declaration and none that is `sorried`; `rejects` and `incomplete`
 give every piece `false`; `not-assessed` gives every piece `null`.
 
-**`apply`** checks the answer again, appends the record to `<Area>/ASSESSMENTS.md` in the roadmap
+**`apply`** checks the answer again, appends the record to `ASSESSMENTS.md` in the roadmap's
+directory (`TauCetiRoadmap/<Area>`, or `Completed/<Area>` for an archived roadmap) in the roadmap
 checkout (which must hold `roadmap_commit` at `HEAD`) through `progress/assessments.py`, and prints
 the branch `assess/<R7>/<Area>` and the one path changed. Creating the branch, pushing and opening
 the pull request are the caller's. A `confirms` answer that judged some evidence insufficient also

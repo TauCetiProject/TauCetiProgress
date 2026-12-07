@@ -77,49 +77,91 @@ def load_json(path, what):
 
 # --- plan -------------------------------------------------------------------------------------
 
-def _context_value(value, what):
-    if value is None or isinstance(value, str):
-        return value
-    if isinstance(value, list) and all(isinstance(v, (str, dict)) for v in value):
-        return value
-    _fail(f"material {what} must be text, a list, or null")
+FP_SHOWN = 12
+FP_SEP = "\n\x1e\n"
+
+
+def material_pieces(material):
+    """`[(label, piece)]`, the strings the section fingerprint hashes in order, as the roadmap
+    repository's `goals/README.md` defines them for rule 1."""
+    c = material["context"]
+    layer = c["layer_introduction"] + ("\n\n" + c["dependencies"] if c["dependencies"] else "")
+    return ([("rule", str(material["fp_rule"])), ("opening", c["opening"]), ("layer", layer),
+             ("text", material["text"])]
+            + [(f"lean {x['name']}", x["signature"]) for x in material["lean"]])
+
+
+def material_fingerprint(material):
+    return hashlib.sha256(FP_SEP.join(p for _, p in material_pieces(material)).encode("utf-8")).hexdigest()
+
+
+def roadmap_of(material):
+    """`(area, archived, path)`: the roadmap's directory name, whether it is archived, and its
+    directory in the roadmap repository. `section.focus` is `Completed/<Area>` for an archived one."""
+    from .plan import AREAS_DIR, COMPLETED_DIR
+
+    focus, roadmap = material["section"]["focus"], material["roadmap"]
+    archived = focus.startswith(COMPLETED_DIR + "/")
+    area = focus[len(COMPLETED_DIR) + 1:] if archived else focus
+    path = f"{COMPLETED_DIR if archived else AREAS_DIR}/{area}"
+    if not re.fullmatch(r"[A-Za-z0-9]+", area):
+        _fail(f"the material's section focus {focus!r} names no roadmap directory")
+    if roadmap.get("archived") is not archived or roadmap.get("path") != path:
+        _fail(f"the material's roadmap {roadmap!r} disagrees with its section focus {focus!r}")
+    return area, archived, path
 
 
 def read_material(data, key):
-    """The material file for section `key`, checked for the fields the audit uses."""
+    """The material file for section `key`, with its fingerprint recomputed from its own text."""
     if not isinstance(data, dict) or data.get("schema") != MATERIAL_SCHEMA:
         _fail(f"the material file is not {MATERIAL_SCHEMA}")
     if data.get("key") != key:
         _fail(f"the material file is for {data.get('key')!r}, not {key!r}")
     section = data.get("section")
     if not isinstance(section, dict) or set(section) != {"focus", "id"} or section["id"] != key \
-            or not isinstance(section["focus"], str) or not re.fullmatch(r"[A-Za-z0-9]+", section["focus"]):
+            or not isinstance(section["focus"], str):
         _fail("the material's section must be {focus, id} with id the section key")
-    if not isinstance(data.get("fp"), str) or not re.fullmatch(r"[0-9a-f]{12,64}", data["fp"]):
-        _fail("the material's fp is not 12 to 64 hex digits")
-    if type(data.get("fp_rule")) is not int or data["fp_rule"] < 1:
-        _fail("the material's fp_rule is not a positive integer")
+    if not isinstance(data.get("roadmap"), dict):
+        _fail("the material has no roadmap")
+    roadmap_of(data)
+    if data.get("roadmap_commit") is None:
+        _fail("the material names no roadmap commit (it was read outside a git repository); "
+              "make it from a checkout, or with --at")
     if not _sha(data.get("roadmap_commit"), 40):
         _fail("the material's roadmap_commit is not a full commit id")
-    if not isinstance(data.get("text"), str) or not data["text"].strip():
-        _fail("the material has no section text")
-    if not isinstance(data.get("title"), str):
-        _fail("the material has no title")
+    if not _sha(data.get("fp"), 64):
+        _fail("the material's fp is not a full fingerprint (64 hex digits)")
+    if type(data.get("fp_rule")) is not int or data["fp_rule"] != 1:
+        _fail(f"the material's fp_rule is {data.get('fp_rule')!r}; this audit reads rule 1")
+    for field in ("title", "text"):
+        if not isinstance(data.get(field), str) or not data[field].strip():
+            _fail(f"the material has no {field}")
     context = data.get("context")
-    if not isinstance(context, dict):
-        _fail("the material has no context")
-    for part in ("opening", "layer_introduction", "dependencies"):
-        _context_value(context.get(part), f"context.{part}")
-    needs = data.get("needs", [])
+    if not isinstance(context, dict) or not all(
+            isinstance(context.get(k), str) for k in ("opening", "layer_introduction", "dependencies")):
+        _fail("the material's context must be opening, layer_introduction and dependencies as text")
+    needs = data.get("needs")
     if not isinstance(needs, list) or not all(isinstance(n, str) for n in needs):
         _fail("the material's needs must be a list of section keys")
-    lean = data.get("lean", [])
+    lean = data.get("lean")
     if not isinstance(lean, list) or not all(
             isinstance(x, dict) and isinstance(x.get("name"), str) and isinstance(x.get("signature"), str)
             for x in lean):
         _fail("the material's lean must be a list of {name, signature}")
-    if type(data.get("pins_exhaustive", False)) is not bool:
+    if type(data.get("pins_exhaustive")) is not bool:
         _fail("the material's pins_exhaustive must be true or false")
+    fp = material_fingerprint(data)
+    if fp != data["fp"]:
+        _fail(f"the material's fp {data['fp'][:12]} is not the fingerprint of its own text ({fp[:12]})")
+    if data.get("fp_shown") != fp[:FP_SHOWN]:
+        _fail(f"the material's fp_shown {data.get('fp_shown')!r} is not the first {FP_SHOWN} digits of its fp")
+    want = [{"label": label, "sha256": hashlib.sha256(piece.encode("utf-8")).hexdigest()}
+            for label, piece in material_pieces(data)]
+    if data.get("parts") != want:
+        bad = next((w["label"] for i, w in enumerate(want)
+                    if not isinstance(data.get("parts"), list) or i >= len(data["parts"])
+                    or data["parts"][i] != w), "count")
+        _fail(f"the material's parts disagree with its text (first at {bad!r})")
     return data
 
 
@@ -173,8 +215,9 @@ def _pull_number(value):
 def _credit_item(ref, record, material):
     if not isinstance(record, dict) or record.get("schema") != CREDIT_SCHEMA or record.get("kind") != "credit":
         _fail(f"credit {ref[:12]}: its record is not a {CREDIT_SCHEMA} credit")
+    # Credits carry the shown form, which the gate compares exactly with the record's `fp`.
     pair = (record.get("focus"), record.get("id"), record.get("fp_rule"), record.get("fp"))
-    want = (material["section"]["focus"], material["key"], material["fp_rule"], material["fp"])
+    want = (roadmap_of(material)[0], material["key"], material["fp_rule"], material["fp_shown"])
     if pair != want:
         _fail(f"credit {ref[:12]} is for {pair[0]}/{pair[1]} at fp {pair[2]}:{pair[3]}, not the section "
               f"and fingerprint audited ({want[0]}/{want[1]} at fp {want[2]}:{want[3]}); an assessment "
@@ -203,12 +246,17 @@ def _marker_item(ref, detail, material):
     if body is not None and not isinstance(body, str):
         _fail(f"marker #{ref}: body must be text")
     markers = None
+    area = roadmap_of(material)[0]
     if body is not None:
-        markers = [m for m in target_markers(body)
-                   if m["focus"] == material["section"]["focus"] and m["id"] == material["key"]]
+        # Matched on section identity, as the gate does; the fingerprint only says which text.
+        markers = [m for m in target_markers(body) if m["focus"] == area and m["id"] == material["key"]]
         if not markers:
-            _fail(f"pull request #{ref} carries no target marker for {material['section']['focus']}/"
-                  f"{material['key']}; an assessment can cite only a pull request marked for its section")
+            _fail(f"pull request #{ref} carries no target marker for {area}/{material['key']}; an "
+                  "assessment can cite only a pull request marked for its section")
+        for m in markers:
+            fp = m["fp"]
+            m["same_text"] = (None if not isinstance(fp, str) or len(fp) < FP_SHOWN
+                              else material["fp"].startswith(fp))
     author = detail.get("author")
     title = detail.get("title")
     return {"kind": "marker", "ref": ref,
@@ -291,11 +339,16 @@ def build_plan(*, key, material, evidence, code_dir, ref=window.CODE_REF, docs=N
             history_options_from_record(source)
         except (ValueError, TypeError) as exc:
             _fail(f"invalid source binding: {exc}")
+    area, archived, roadmap_path = roadmap_of(material)
     plan = {
         "schema": PLAN_SCHEMA,
         "key": key,
         "section": dict(material["section"]),
+        "area": area,
+        "archived": archived,
+        "roadmap_path": roadmap_path,
         "fp": material["fp"],
+        "fp_shown": material["fp_shown"],
         "fp_rule": material["fp_rule"],
         "roadmap_commit": material["roadmap_commit"],
         "material_sha256": material_sha256,
@@ -315,7 +368,7 @@ def build_plan(*, key, material, evidence, code_dir, ref=window.CODE_REF, docs=N
 def read_plan(data):
     if not isinstance(data, dict) or data.get("schema") != PLAN_SCHEMA:
         _fail(f"the plan is not {PLAN_SCHEMA}")
-    for k in ("key", "section", "fp", "fp_rule", "roadmap_commit", "material", "evidence", "revision",
+    for k in ("key", "section", "area", "archived", "roadmap_path", "fp", "fp_shown", "fp_rule", "roadmap_commit", "material", "evidence", "revision",
               "mathlib", "documentation", "statements"):
         if k not in data:
             _fail(f"the plan has no {k}; make it again")
@@ -542,8 +595,10 @@ def _evidence_section(plan, facts):
             parts.append(f"### Pull request #{item['ref']} (kind `marker`, ref `{item['ref']}`)")
             parts.append(f"Opened by: {item['author'] or 'unknown'}.")
             if item.get("markers"):
-                flags = "; ".join(f"fp {m.get('fp') or 'not recorded'}" + (", partial" if m["partial"] else "")
-                                  for m in item["markers"])
+                basis = {True: "written against this text", False: "written against another text",
+                         None: "its text not recorded"}
+                flags = "; ".join(f"fp {m.get('fp') or 'not recorded'}, {basis[m.get('same_text')]}"
+                                  + (", partial" if m["partial"] else "") for m in item["markers"])
                 parts.append(f"Its target marker for this section: {flags}.")
         for pull in row["pulls"]:
             if pull["status"] == "not-landed":
@@ -617,7 +672,7 @@ def render_prompt(plan, facts, template):
     values = {
         "__AREA__": plan["section"]["focus"],
         "__KEY__": plan["key"],
-        "__FP__": plan["fp"],
+        "__FP__": plan["fp_shown"],
         "__FP_RULE__": str(plan["fp_rule"]),
         "__REVISION__": plan["revision"],
         "__REVISION_SHORT__": plan["revision"][:7],
@@ -783,7 +838,7 @@ def records_for(plan, checked, auditor, at):
         evidence = [{"kind": e["kind"], "ref": e["ref"]} for e in items]
         independent = assessments.independence((authors[evidence_key(e)] for e in items), auditor)
         record = assessments.make_record(
-            focus=plan["section"]["focus"], slug=plan["section"]["id"], fp=plan["fp"],
+            focus=plan["area"], slug=plan["section"]["id"], fp=plan["fp_shown"],
             fp_rule=plan["fp_rule"], roadmap_commit=plan["roadmap_commit"], revision=plan["revision"],
             mathlib=plan["mathlib"], verdict=v, auditor=auditor, at=at, reason=checked["reason"],
             evidence=evidence, independent=independent, declarations=declarations)
@@ -792,7 +847,7 @@ def records_for(plan, checked, auditor, at):
 
 
 def branch_name(plan):
-    return f"assess/{plan['revision'][:7]}/{plan['section']['focus']}"
+    return f"assess/{plan['revision'][:7]}/{plan['area']}"
 
 
 def now():
@@ -802,12 +857,9 @@ def now():
 def write_records(plan, entries, roadmap_dir):
     """Append `entries` to the area's `ASSESSMENTS.md` in `roadmap_dir`. Returns the path written,
     relative to `roadmap_dir`."""
-    from .plan import discover_areas
-
-    area = plan["section"]["focus"]
-    rel = discover_areas(roadmap_dir).get(area)
-    if rel is None:
-        _fail(f"{area} is not a roadmap in {roadmap_dir} (no README.md)")
+    area, rel = plan["area"], plan["roadmap_path"]
+    if not (pathlib.Path(roadmap_dir) / rel / "README.md").is_file():
+        _fail(f"{rel} is not a roadmap in {roadmap_dir} (no README.md)")
     if not window.has_commit(roadmap_dir, plan["roadmap_commit"]) \
             or not window.is_ancestor(roadmap_dir, plan["roadmap_commit"], "HEAD"):
         _fail(f"roadmap commit {plan['roadmap_commit'][:7]} is not in the checkout's history at HEAD")
