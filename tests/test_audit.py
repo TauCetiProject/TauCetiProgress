@@ -478,6 +478,71 @@ def test_facts_cap_the_bundle_and_say_what_was_cut():
         assert "2 declaration(s) beyond the first" in prompt and "cut at" in prompt
 
 
+GAMMA = """namespace TauCeti
+/-- Gone by R. -/
+theorem gamma.{u} (α : Sort u) : True := trivial
+@[simp] protected lemma Foo.delta : True := trivial
+private theorem hidden : True := trivial
+instance : Inhabited Nat := ⟨0⟩
+end TauCeti
+namespace Other
+theorem alpha : True := trivial
+end Other
+"""
+
+
+def removed_world(tmp):
+    """A World whose R follows #103, which added `TauCeti/B.lean`, and a commit deleting it."""
+    w = World(tmp)
+    commit(w.code, "feat: gamma (#103)", {"TauCeti/B.lean": GAMMA})
+    git(w.code, "rm", "-q", "TauCeti/B.lean")
+    git(w.code, "commit", "-q", "-m", "chore: drop gamma (#104)")
+    w.R = git(w.code, "rev-parse", "HEAD")
+    w.facts_raw, w.statements_raw = facts_bundle(w.R), statements_bundle(w.R)
+    body = MARKER_BODY.replace("Adds beta.", "Adds gamma.")
+    data = json.loads(w.evidence.read_text())
+    data["evidence"].append({"kind": "marker", "ref": "103", "author": WRITER, "body": body})
+    w.evidence.write_text(json.dumps(data))
+    return w
+
+
+def judged3(credit, m102, m103):
+    return judged(credit, m102) + [{"kind": "marker", "ref": "103", "supports": m103}]
+
+
+def test_facts_list_what_a_pull_request_declared_that_r_no_longer_has():
+    with tempfile.TemporaryDirectory() as tmp:
+        w = removed_world(tmp).ready()
+        rows = {r["ref"]: r for r in w.load("facts")["evidence"]}
+        (pull,) = rows["103"]["pulls"]
+        # Private names are skipped, and `alpha` (in `Other`) is a tail of a name R has.
+        assert pull["status"] == "no-declarations", pull
+        assert pull["absent_at_revision"] == {"names": ["Foo.delta", "gamma"], "truncated": 0}, pull
+        assert "absent_at_revision" not in rows["102"]["pulls"][0]
+        out = render(w)
+        fence = out.split("-----BEGIN REMOVED OR RENAMED SINCE-----", 1)[1].split(
+            "-----END REMOVED OR RENAMED SINCE-----", 1)[0]
+        assert fence.split() == ["Foo.delta", "gamma"], fence
+        assert "removed or renamed since" in out and "hidden" not in out
+        for verdict, evidence, decls in (("confirms", judged3(True, False, False), ["TauCeti.alpha", "gamma"]),
+                                         ("incomplete", judged3(False, False, False), ["Foo.delta"])):
+            refusal(w, answer_obj(verdict=verdict, evidence=evidence, declarations=decls),
+                    "pull request #103 declared but which is absent at this revision")
+
+
+def test_names_absent_at_r_are_capped_and_counted():
+    with tempfile.TemporaryDirectory() as tmp:
+        w = removed_world(tmp)
+        assert w.make_plan()[0] == 0
+        with patch.object(audit.facts_mod, "MAX_DECLS_PER_PR", 1):
+            rc, out, err = w.make_facts()
+        assert rc == 0, err
+        rows = {r["ref"]: r for r in w.load("facts")["evidence"]}
+        assert rows["103"]["pulls"][0]["absent_at_revision"] == {"names": ["Foo.delta"], "truncated": 1}
+        prompt = render(w)
+        assert "(1 more not listed)" in prompt and "1 name(s) removed or renamed since" in prompt
+
+
 def test_facts_refuse_another_plan():
     with tempfile.TemporaryDirectory() as tmp:
         w = World(tmp).ready()
@@ -530,6 +595,15 @@ def test_check_accepts_a_valid_answer():
         assert rc == 0 and out.startswith("ok: confirms"), (out, err)
 
 
+def test_a_confirmation_needs_a_tauceti_statement_beside_mathlib():
+    with tempfile.TemporaryDirectory() as tmp:
+        w = World(tmp).ready()
+        got = audit.check_answer(w.load("plan"), w.load("facts"), "```json\n" + json.dumps(
+            answer_obj(declarations=["Mathlib.foo", "TauCeti.alpha"])) + "\n```")
+        assert [d["status"] for d in got["declarations"]] == ["unchecked", "present"]
+        assert "the mathematics appears to be in Mathlib" in render(w)
+
+
 def test_check_refusals():
     with tempfile.TemporaryDirectory() as tmp:
         w = World(tmp).ready()
@@ -562,6 +636,7 @@ def test_check_refusals():
             (answer_obj(declarations=[]), "names at least one declaration"),
             (answer_obj(declarations=["TauCeti.alpha", "TauCeti.beta"]), "sorried declaration(s): TauCeti.beta"),
             (answer_obj(declarations=["TauCeti.alpha", "TauCeti.alpha"]), "twice"),
+            (answer_obj(declarations=["Mathlib.foo"]), "Mathlib declarations alone cannot confirm"),
             (answer_obj(reason="x" * 1201), "the limit is 1200"),
             (answer_obj(reason="# Heading\nbody"), "heading line"),
             (answer_obj(reason="hidden <!-- comment -->"), "HTML comment"),

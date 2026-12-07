@@ -473,28 +473,40 @@ R's first-parent history and expanded by the report facts' attribution (`facts.c
 range from its merge commit's parent to R): the declarations that exist at R and whose source lines
 it wrote, wholly (added) or in part (revised), at most 40 per pull request. A pull request not on
 that history is listed as not landed; one to which no declaration is attributed is listed as such.
+A landed pull request also gets `absent_at_revision`, `{"names": [...], "truncated": N}`, when its
+merge commit added declaration headers whose names match no declaration at R: the names as written
+on those lines (private declarations skipped, `_root_.` dropped), at most 40, with the rest
+counted. R's documentation cannot describe an earlier commit, so these come from the diff's text;
+a written name counts as present when it is any dot-separated tail of a name in the statements
+file, which can leave a removed name out but never lists one that R has. The field is omitted when
+there are none.
 A credit's named declarations are taken as named. Each TauCeti declaration gets its statement at R
 from the statements file (module, kind, binders, type, `sorried`, `statement_sha256`) and is
 `present`, or `missing` when the file does not have it; missing declarations are listed, never
 dropped. Mathlib declarations are `unchecked`: the statements file covers TauCeti only. The facts
 (`tauceti-audit-facts/v1`) keep at most 200 declarations, those a credit names first, and statements
 of at most 2,000 characters, and count what was cut; they name the plan by its SHA-256, and the
-later steps refuse facts made from another plan. The cost is one first-parent walk of R and one
-`facts.collect` per pull request.
+later steps refuse facts made from another plan. The cost is one first-parent walk of R, and one
+`facts.collect` and one `git diff` per pull request.
 
 **`prompt`** prints the section's text and inherited context, the evidence, and the declarations
 with their statements, and asks, for each piece of evidence, whether it supports completion of the
 whole section, and whether the section is complete at R. The roadmap text, pull request
 descriptions, credit notes and statements are fenced and declared data, with fence lines and
-reserved markers inside them defused, as in the report context.
+reserved markers inside them defused, as in the report context. Each pull request's
+`absent_at_revision` names are fenced as `REMOVED OR RENAMED SINCE`: context on what the evidence
+once held, which the auditor is told it cannot rely on.
 
 **`check`** holds the answer to its format: exactly one fenced `json` block holding `verdict`
 (`confirms`, `rejects`, `incomplete` or `not-assessed`), `evidence` (each piece under review judged
 exactly once, as `{"kind", "ref", "supports"}` with `supports` true, false or null), `declarations`
-(names the facts list and do not mark missing) and `reason` (the record's rules: at most 1,200
-characters, no heading or HTML comment). `confirms` needs one piece of evidence that supports
-completion, names at least one declaration and none that is `sorried`; `rejects` and `incomplete`
-give every piece `false`; `not-assessed` gives every piece `null`.
+(names the facts list, do not mark missing and do not list under `absent_at_revision`) and `reason`
+(the record's rules: at most 1,200 characters, no heading or HTML comment). `confirms` needs one
+piece of evidence that supports completion, names at least one declaration, none that is `sorried`,
+and at least one that is `present`, a TauCeti declaration whose statement the prompt showed; an
+answer resting on `unchecked` Mathlib declarations alone is refused, and the prompt asks for
+`incomplete` (or `not-assessed`) with a reason saying the mathematics appears to be in Mathlib.
+`rejects` and `incomplete` give every piece `false`; `not-assessed` gives every piece `null`.
 
 **`apply`** checks the answer again, appends the record to `ASSESSMENTS.md` in the roadmap's
 directory (`TauCetiRoadmap/<Area>`, or `Completed/<Area>` for an archived roadmap) in the roadmap

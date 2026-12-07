@@ -395,26 +395,74 @@ def _statement_view(info):
             "statement_cut": cut}
 
 
-def _pull_declarations(code_dir, number, revision, docs, history, source):
-    """`(row, declarations)` for one pull request: where it landed on R's first-parent chain and the
-    declarations it added or revised that still exist at R, by `facts.collect`'s attribution."""
+_HEADER_RE = re.compile(
+    r"^\+[ \t]*(?:@\[[^\]\n]*\][ \t]*)*((?:(?:private|protected|noncomputable|partial|unsafe|nonrec)[ \t]+)*)"
+    r"(?:theorem|lemma|def|abbrev|instance|structure|class(?:[ \t]+inductive)?|inductive|opaque|axiom)"
+    r"[ \t]+([^\s:({\[⦃`]+)", re.M)
+
+
+def name_suffixes(names):
+    """Every dot-separated tail of every name, for `_absent_at_revision`'s lookup."""
+    out = set()
+    for name in names:
+        parts = name.split(".")
+        out.update(".".join(parts[i:]) for i in range(len(parts)))
+    return out
+
+
+def _absent_at_revision(code_dir, merge, present):
+    """Names on declaration header lines the merge commit added, as written there, that match no
+    declaration at R. `present` holds every tail of every name in the statements export."""
+    # Text, not doc-gen output: R's documentation cannot say what an earlier commit declared. A
+    # written name counts as present when it is a tail of any name at R, so the scan errs toward
+    # leaving a removed name out rather than listing one that exists.
+    diff = window.git(["diff", "-U0", "--no-color", f"{merge}^", merge, "--", facts_mod.LEAN_PREFIX], code_dir)
+    names = set()
+    for m in _HEADER_RE.finditer(diff):
+        if "private" in m.group(1).split():
+            continue
+        name = m.group(2).removeprefix("_root_.").rstrip(".")
+        if name and name not in present:
+            names.add(name)
+    names = sorted(names)
+    return names[:facts_mod.MAX_DECLS_PER_PR], max(0, len(names) - facts_mod.MAX_DECLS_PER_PR)
+
+
+def _pull_declarations(code_dir, number, revision, docs, history, source, present):
+    """`(row, declarations)` for one pull request: where it landed on R's first-parent chain, the
+    declarations it added or revised that still exist at R, by `facts.collect`'s attribution, and
+    the names it declared that R no longer has."""
     merge = window.find_merge_commit(code_dir, number, ref=revision, **history)
     if merge is None:
         return {"number": number, "status": "not-landed", "merge_commit": None, "declarations": [],
                 "truncated_declarations": 0}, []
+    absent, more = _absent_at_revision(code_dir, merge, present)
+    gone = {"absent_at_revision": {"names": absent, "truncated": more}} if absent else {}
     parent = window.first_parent_before(code_dir, merge)
     kwargs = {"source_record": source} if source is not None else {}
     try:
         got = facts_mod.collect(code_dir, parent, revision, pr_numbers=[number], docs=docs, **kwargs)
     except facts_mod.FactsError:
         return {"number": number, "status": "no-declarations", "merge_commit": merge, "declarations": [],
-                "truncated_declarations": 0}, []
+                "truncated_declarations": 0, **gone}, []
     row = next((p for p in got["prs"] if p["number"] == number), None) or {"declarations": [],
                                                                           "truncated_declarations": 0}
     keep = set(row["declarations"])
     decls = [d for d in got["declarations"] if d["name"] in keep]
     return {"number": number, "status": "expanded", "merge_commit": merge,
-            "declarations": sorted(keep), "truncated_declarations": row["truncated_declarations"]}, decls
+            "declarations": sorted(keep), "truncated_declarations": row["truncated_declarations"],
+            **gone}, decls
+
+
+def absent_names(facts):
+    """`{name: [pull request numbers]}` for every name the facts list as absent at R."""
+    out = {}
+    for row in facts["evidence"]:
+        for pull in row["pulls"]:
+            for name in (pull.get("absent_at_revision") or {}).get("names", []):
+                if pull["number"] not in out.setdefault(name, []):
+                    out[name].append(pull["number"])
+    return out
 
 
 @window.history_round
@@ -455,12 +503,16 @@ def collect(plan, code_dir, *, docs, statements, plan_sha256):
         for d in item.get("declarations") or []:
             note(d["name"], d["in"], evidence_key(item), "named")
     pr_rows = []
+    present = None
     for item in plan["evidence"]:
         key = evidence_key(item)
         pulls = []
         for number in item.get("pulls") or []:
             if number not in pulls_seen:
-                pulls_seen[number] = _pull_declarations(code_dir, number, revision, docs, history, source)
+                if present is None:
+                    present = name_suffixes(statements.declarations)
+                pulls_seen[number] = _pull_declarations(code_dir, number, revision, docs, history, source,
+                                                        present)
             row, decls = pulls_seen[number]
             pulls.append(row)
             for d in sorted(decls, key=lambda d: (0 if d["doc"] else 1, d["name"])):
@@ -516,7 +568,8 @@ def read_facts(data, plan_sha256):
 
 # --- prompt -----------------------------------------------------------------------------------
 
-_FENCES = ("ROADMAP TEXT", "UNVERIFIED PR DESCRIPTION", "UNVERIFIED CREDIT NOTE", "DECLARATION STATEMENTS")
+_FENCES = ("ROADMAP TEXT", "UNVERIFIED PR DESCRIPTION", "UNVERIFIED CREDIT NOTE", "DECLARATION STATEMENTS",
+           "REMOVED OR RENAMED SINCE")
 
 
 def _fence_strings():
@@ -611,6 +664,13 @@ def _evidence_section(plan, facts):
                         if pull["truncated_declarations"] else "")
                 parts.append(f"- Pull request #{pull['number']} added or revised: "
                              f"{', '.join(pull['declarations']) or 'nothing listed'}{more}.")
+            gone = pull.get("absent_at_revision")
+            if gone and gone["names"]:
+                more = f"\n({gone['truncated']} more not listed)" if gone["truncated"] else ""
+                parts.append(f"- Pull request #{pull['number']} declared these names, as written in its diff, "
+                             "which match no declaration at this revision: removed or renamed since. They "
+                             "are context only and cannot be relied on:")
+                parts.append(fenced("REMOVED OR RENAMED SINCE", "\n".join(gone["names"]) + more))
         if row["named"]:
             parts.append("- Declarations the credit names: "
                          + ", ".join(f"{d['name']} ({d['in']})" for d in row["named"]) + ".")
@@ -640,6 +700,11 @@ def _cuts(facts):
     if counts["truncated_pull_declarations"]:
         lines.append(f"- {counts['truncated_pull_declarations']} declaration(s) attributed to pull requests "
                      f"beyond {facts_mod.MAX_DECLS_PER_PR} per pull request are not listed.")
+    absent_cut = sum({p["number"]: (p.get("absent_at_revision") or {}).get("truncated", 0)
+                      for r in facts["evidence"] for p in r["pulls"]}.values())
+    if absent_cut:
+        lines.append(f"- {absent_cut} name(s) removed or renamed since, beyond {facts_mod.MAX_DECLS_PER_PR} "
+                     "per pull request, are not listed.")
     if counts["cut_statements"]:
         lines.append(f"- {counts['cut_statements']} statement(s) are cut at {MAX_STATEMENT_CHARS} characters.")
     if not lines:
@@ -783,8 +848,13 @@ def check_answer(plan, facts, text):
     by_name = {}
     for d in facts["declarations"]:
         by_name.setdefault(d["name"], []).append(d)
+    absent = absent_names(facts)
     relied = []
     for name in names:
+        if name in absent:
+            _refuse(f"the answer relies on {name}, which pull request "
+                    f"{', '.join(f'#{n}' for n in absent[name])} declared but which is absent at this "
+                    "revision; it is context, not a declaration to rely on")
         found = by_name.get(name)
         if not found:
             _refuse(f"the answer relies on {name}, which is not among the declarations given")
@@ -800,6 +870,9 @@ def check_answer(plan, facts, text):
         sorried = [d["name"] for d in relied if d.get("sorried")]
         if sorried:
             _refuse(f"a confirms verdict relies on sorried declaration(s): {', '.join(sorried)}")
+        if not any(d["status"] == "present" for d in relied):
+            _refuse("a confirms verdict relies on at least one TauCeti declaration whose statement is given; "
+                    "Mathlib declarations alone cannot confirm (answer incomplete, or not-assessed)")
     try:
         assessments.check_reason(answer["reason"])
     except files.FormatError as exc:
