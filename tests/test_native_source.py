@@ -32,7 +32,7 @@ class NativePlanning(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = pathlib.Path(temporary.name)
         self.requests, self.failures = [], {}
-        self.closed, self.open = [], []
+        self.closed, self.open, self.issues = [], [], {}
         self.label_ids = {"roadmap/Area": 1, "roadmap/Other": 2}
         self.org_labels = []
         self.pull_counts = {}
@@ -91,6 +91,11 @@ class NativePlanning(unittest.TestCase):
                         page = int(query.get("page", ["1"])[0])
                         total = None if outer.omit_pull_count else outer.pull_counts.get(page, len(rows))
                         body = rows[(page - 1) * 2 : page * 2]  # server cap below requested limit
+                    elif endpoint.startswith("issues/"):
+                        number = int(endpoint.split("/")[1])
+                        body = next(({"pull_request": {"merged": row.get("merged", False)}, **row}
+                                     for row in outer.closed + outer.open if row["number"] == number),
+                                    outer.issues.get(number))
                     elif endpoint.startswith("pulls/"):
                         number = int(endpoint.split("/")[1])
                         body = next((row for row in outer.closed + outer.open if row["number"] == number), None)
@@ -350,6 +355,15 @@ class NativePlanning(unittest.TestCase):
         del self.closed[1]["labels"]
         with self.assertRaises(Incomplete):
             self.content.roadmap_labels([8])
+
+    def test_an_ordinary_issue_is_told_from_a_pull_request_and_an_unreadable_one_refuses(self):
+        self.closed = [self.row(7)]
+        self.issues = {42: {"number": 42, "pull_request": None, "labels": []}, 43: {"number": 43, "labels": []}}
+        self.assertEqual(self.content.roadmap_labels([42, 7]), {42: None, 7: ["roadmap/Area"]})
+        with self.assertRaises(Incomplete):
+            self.content.roadmap_labels([43])  # no word on whether it is a pull request
+        with self.assertRaises(ForgeError):
+            self.content.roadmap_labels([44])
 
     def test_unavailable_or_partial_history_never_becomes_empty(self):
         self.failures["repos/team/Code/pulls"] = 403

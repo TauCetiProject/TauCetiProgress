@@ -245,6 +245,15 @@ def test_a_carry_batch_with_nothing_attributable_gives_way_to_one_that_has():
         chosen = best(0)
         assert not plan._reportable_carry(chosen, tmp, tip, docs_for(tip, with_beta=False), None, None)
         assert chosen["prs"] == [100], chosen["prs"]
+        # A single batch is inspected too: carried work can make a roadmap the choice with nothing in it.
+        single = {**best(0), "carry_turns": 1}
+        assert not plan._reportable_carry(single, tmp, tip, docs_for(tip, with_beta=False), None, None)
+        fine = {"from_sha": cursor, "fresh": [], "carried": {101: [alpha]}, "prs": [101], "carry_turns": 1,
+                "carry": lambda turn: {101: [alpha]}}
+        assert plan._reportable_carry(fine, tmp, tip, docs_for(tip, with_beta=False), None, None)
+        nothing_carried = {"from_sha": cursor, "fresh": [103], "carried": {}, "prs": [103], "carry_turns": 1,
+                           "carry": None}
+        assert plan._reportable_carry(nothing_carried, tmp, tip, docs_for(tip, with_beta=False), None, None)
 
 
 def test_the_pr_filter_is_honoured():

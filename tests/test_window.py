@@ -362,13 +362,20 @@ def make_roadmap(root, areas):
             (d / "PROGRESS.md").write_text(progress_text, encoding="utf-8")
 
 
+_FACTS_PROBE = plan._reportable_carry
+
+
 def plan_against(code_dir, roadmap_dir, docs_sha, area_prs, *, ref="main", merge_shas=None, **kw):
     """`build_plan` with the network stubbed: a fixed documented build and fixed area labels."""
     from progress import gh as gh_mod, plan as plan_mod
     from progress import docs as docs_mod
     from types import SimpleNamespace
     orig_docs, orig_labels = docs_mod.discover, gh_mod.closed_prs_for_areas
-    orig_login = plan_mod._own_login
+    orig_login, orig_probe = plan_mod._own_login, plan_mod._reportable_carry
+    if orig_probe is _FACTS_PROBE:
+        # These histories are empty commits: what is carried is under test, not what `facts`
+        # can attribute to it, so the planner's own collection of the facts is left out.
+        plan_mod._reportable_carry = lambda *args: True
     docs_mod.discover = lambda: SimpleNamespace(
         source_commit=lambda: docs_sha, generation=f"pages/{docs_sha}", require_coverage=lambda paths: None,
         pin=lambda: {"source_commit": docs_sha})
@@ -383,7 +390,7 @@ def plan_against(code_dir, roadmap_dir, docs_sha, area_prs, *, ref="main", merge
             open_prs=[], ref=ref, min_prs=1, **kw)
     finally:
         docs_mod.discover, gh_mod.closed_prs_for_areas = orig_docs, orig_labels
-        plan_mod._own_login = orig_login
+        plan_mod._own_login, plan_mod._reportable_carry = orig_login, orig_probe
 
 
 def passed_history(code):

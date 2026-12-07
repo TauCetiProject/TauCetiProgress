@@ -473,13 +473,14 @@ def _reportable_carry(best, code_dir, to_sha, docs, facades, source):
     """Move `best` to the first carry batch `facts` can attribute something to; False if none can.
 
     `facts` refuses a section it can attribute nothing to, and at one documented commit the planner
-    would offer that batch again every round. Only a backlog over the limit has another batch to
-    offer, so only then are the facts collected here as well as in their own stage.
+    would offer that batch again every round. Carried pull requests can make a roadmap the choice
+    without giving `facts` anything, so a section that carries any has its facts collected here
+    as well as in their own stage.
     """
     from . import facts
 
     base, first = int(to_sha[:12], 16), (best["carried"], best["prs"])
-    for step in range(best["carry_turns"] if best["carry_turns"] > 1 else 0):
+    for step in range(max(best["carry_turns"], 1) if best["carried"] else 0):
         if step:
             best["carried"] = best["carry"](base + step)
             best["prs"] = best["fresh"] + [number for number in best["carried"] if number not in best["fresh"]]
@@ -494,7 +495,7 @@ def _reportable_carry(best, code_dir, to_sha, docs, facades, source):
             return True
         return True
     best["carried"], best["prs"] = first
-    return best["carry_turns"] <= 1
+    return not best["carried"]
 
 
 class PassedCitations:
