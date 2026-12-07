@@ -360,9 +360,10 @@ base branch plus one to twenty records, and the whole file must parse. Every add
   and the Mathlib commit R pins;
 - names a roadmap commit in the base branch's history;
 - names as auditor the account that opened the pull request;
-- names evidence that exists: a credit must be on the credit chain of the record's own section and
-  fingerprint, and be a credit of that section and fingerprint; a marker's pull request must exist
-  in the content repository;
+- names evidence that exists and belongs to its section: a credit must be on the credit chain of
+  the record's own section and fingerprint, and be a credit of that section and fingerprint; a
+  marker's pull request must exist in the content repository and its body must carry a
+  `tauceti-target:v1` marker whose `focus` and `id` are the record's `section`;
 - states `independent` truly. A credit's author is the `author` of its record, read from the
   claims repository at that commit on the credit chain; a marker's author is the author of the
   content repository's pull request. The gate computes the value from those authors and refuses
@@ -371,6 +372,14 @@ base branch plus one to twenty records, and the whole file must parse. Every add
 An auditor may judge evidence it wrote, and an evidence author that cannot be read is not a
 refusal: projects whose workers and auditors publish from one account would otherwise have every
 assessment refused. Such a record lands with `independent: false`, which readers can weigh.
+
+A marker is matched on section identity alone. Its `fp`, `fp_rule` and `roadmap_sha` may differ
+from the record's or be missing: judging work done against an older text of the section, or a
+marker written before those fields existed, is an intended use, and the record's own `fp` says
+which text the verdict is about. A `partial` marker counts as evidence, `confirms` included, since
+several partial pull requests may together complete a section; the verdict says whether the
+evidence listed does. The gate prints, for each marker cited, the fingerprints and `partial` flags
+of the markers that matched, so a reader of the run can see what the verdict was set against.
 
 All four verdicts land on these conditions alone: `confirms`, `rejects`, `incomplete` and
 `not-assessed` are published automatically, and none waits for a further review. Nothing else is

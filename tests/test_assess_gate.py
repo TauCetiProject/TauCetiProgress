@@ -85,6 +85,15 @@ def credit_fact(slug="PowerSeries.0.1", author=WRITER, **over):
     return fact
 
 
+def target(slug="PowerSeries.0.1", focus=AREA, fp="ab12cd34ef56", fp_rule=1, partial=False):
+    return {"focus": focus, "id": slug, "fp": fp, "fp_rule": fp_rule, "roadmap_sha": ROADMAP_COMMIT,
+            "partial": partial}
+
+
+def marker_fact(author=WRITER, markers=None):
+    return {"author": author, "markers": [target()] if markers is None else markers}
+
+
 OLD = assessments.render_file(AREA, [entry("PowerSeries.0.9")])
 
 
@@ -208,7 +217,7 @@ def test_refuses_too_many_records():
 def test_allows_every_verdict():
     """All four verdicts land with no further condition; the last two with or without evidence."""
     marker = [{"kind": "marker", "ref": "4242"}]
-    facts = {"marker:4242": {"author": WRITER}}
+    facts = {"marker:4242": marker_fact()}
     for verdict in assessments.VERDICTS:
         assert call(new=OLD + assessments.render_record(*entry(verdict=verdict, evidence=marker)),
                     evidence=facts)["records"], verdict
@@ -229,12 +238,12 @@ def test_records_whether_the_auditor_wrote_the_evidence():
             "says independent: false")
 
     both = [{"kind": "credit", "ref": CREDIT}, {"kind": "marker", "ref": "4242"}]
-    facts = {f"credit:{CREDIT}": credit_fact(), "marker:4242": {"author": AUDITOR}}
+    facts = {f"credit:{CREDIT}": credit_fact(), "marker:4242": marker_fact(author=AUDITOR)}
     refuses(lambda: call(new=OLD + assessments.render_record(*entry(evidence=both)), evidence=facts),
             "wrote evidence marker:4242")
     assert call(new=OLD + assessments.render_record(*entry(evidence=both, independent=False)),
                 evidence=facts)["records"]
-    facts["marker:4242"] = {"author": WRITER}
+    facts["marker:4242"] = marker_fact()
     assert call(new=OLD + assessments.render_record(*entry(evidence=both)), evidence=facts)["records"]
 
 
@@ -250,6 +259,34 @@ def test_refuses_evidence_it_cannot_check():
     refuses(lambda: call(evidence={f"credit:{CREDIT}": credit_fact(kind="confirmation")}), "not a credit")
     marker = OLD + assessments.render_record(*entry(evidence=[{"kind": "marker", "ref": "4242"}]))
     refuses(lambda: call(new=marker, evidence={"marker:4242": None}), "was not found")
+
+
+def test_marker_evidence_must_mark_the_records_section():
+    """The cited pull request must carry a target marker naming the record's section; neither a PR
+    with no marker nor one marking another section is evidence about it."""
+    new = OLD + assessments.render_record(*entry(verdict="confirms", evidence=[{"kind": "marker", "ref": "7"}]))
+    for markers in ([], [target("Functors.F1.1", focus="Functors")], [target("PowerSeries.0.2")],
+                    [target(focus="Functors")]):
+        refuses(lambda: call(new=new, evidence={"marker:7": marker_fact(markers=markers)}),
+                "#7 carries no target marker for PowerSeries/PowerSeries.0.1")
+    refuses(lambda: call(new=new, evidence={"marker:7": {"author": WRITER}}), "carries no target marker")
+    refuses(lambda: call(new=new, evidence={"marker:7": {"author": WRITER, "markers": "x"}}),
+            "carries no target marker")
+
+
+def test_marker_evidence_matches_on_section_identity_alone():
+    """An older fingerprint, an unknown authoring basis and a partial marker all back a verdict, and
+    the gate reports what it matched."""
+    new = OLD + assessments.render_record(*entry(verdict="confirms", evidence=[{"kind": "marker", "ref": "7"}]))
+    old_fp = target(fp="0123456789ab", partial=True)
+    unknown = dict(target(), fp=None, fp_rule=None, roadmap_sha=None)
+    for markers in ([old_fp], [unknown], [target("Functors.F1.1", focus="Functors"), old_fp, target()]):
+        result = call(new=new, evidence={"marker:7": marker_fact(markers=markers)})
+        [m] = result["markers"]
+        assert m["ref"] == "7" and m["record_fp"] == "ab12cd34ef56", m
+        assert m["markers"] == [{k: x[k] for k in ("fp", "fp_rule", "partial")} for x in markers
+                                if x["id"] == "PowerSeries.0.1"], m
+    assert call()["markers"] == []
 
 
 def test_refuses_a_reserved_marker_in_the_reason():
@@ -295,6 +332,19 @@ def test_main_reads_a_bundle_and_reports():
                                   "main_sha": MAIN, "blob": git_blob_sha(new.encode())}
             else:
                 assert not result_path.exists()
+    # Each marker matched is reported with its fingerprint, which may be older than the record's.
+    rec = entry(verdict="confirms", evidence=[{"kind": "marker", "ref": "7"}])
+    marked = dict(bundle, new_text=OLD + assessments.render_record(*rec),
+                  evidence={"marker:7": marker_fact(markers=[target(fp="0123456789ab", partial=True),
+                                                             dict(target(), fp=None)])})
+    with tempfile.TemporaryDirectory() as tmp:
+        bundle_path = pathlib.Path(tmp, "bundle.json")
+        bundle_path.write_text(json.dumps(marked))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            assert assess_gate.main(["--bundle", str(bundle_path)]) == 0
+    assert out.getvalue().split("\n")[1] == (f"  record {rec[0]['id'][:12]} at fp ab12cd34ef56: #7 marks the "
+                                             "section at fp 0123456789ab (partial), fp unknown"), out.getvalue()
 
 
 # ----- the collector, against canned API answers ------------------------------------------------
@@ -361,19 +411,44 @@ def test_collector_resolves_revision_pin_and_markers():
     added = [entry(), marker]
     responses = {CREDIT_REF: {"object": {"sha": TIP}},
                  f"repos/{CLAIMS}/git/commits/{CREDIT}": {"message": json.dumps({"kind": "credit", "author": WRITER})},
-                 f"repos/{CODE}/pulls/4242": {"user": {"login": WRITER}}}
+                 f"repos/{CODE}/pulls/4242": {"user": {"login": WRITER}, "body": "Fix a CI typo"}}
     statuses = {(CODE, R, "7" * 40): "ahead", (REPO, ROADMAP_COMMIT, MAIN): "identical",
                 (CLAIMS, CREDIT, TIP): "identical"}
     with fake_api(responses, statuses, {(CODE, R, "lake-manifest.json"): manifest}):
         revision, commits, evidence = collect_assess.facts_for(added, REPO, MAIN, CLAIMS, CODE)
     assert revision == {"sha": R, "ref": "docgen", "ref_sha": "7" * 40, "reachable": True, "mathlib": MATHLIB}
     assert commits == {ROADMAP_COMMIT: True}
-    assert evidence["marker:4242"] == {"author": WRITER}
+    assert evidence["marker:4242"] == {"author": WRITER, "markers": []}
     assert evidence[f"credit:{CREDIT}"]["author"] == WRITER
     with fake_api({}, {}, {}):
         revision, commits, evidence = collect_assess.facts_for(added, REPO, MAIN, CLAIMS, CODE)
     assert revision["reachable"] is False and revision["mathlib"] is None
     assert commits == {ROADMAP_COMMIT: False} and evidence["marker:4242"] is None
+
+
+def test_collector_reads_the_target_markers_of_a_cited_pull_request():
+    full = ('<!--tauceti-target:v1 {"focus":"PowerSeries","id":"PowerSeries.0.1","fp":"ab12cd34ef56",'
+            f'"fp_rule":1,"roadmap_sha":"{ROADMAP_COMMIT}"}}-->')
+    body = "\n".join([
+        "Closes the section.", full,
+        '<!--tauceti-target:v1 {"focus":"PowerSeries","id":"PowerSeries.0.2","partial":true}-->',
+        '<!--tauceti-target:v1 {"focus":"PowerSeries","id":"PowerSeries.0.3","fp":7,"fp_rule":true}-->',
+        '<!--tauceti-target:v1 {"focus":"PowerSeries"}-->',
+        '<!--tauceti-target:v1 {"focus":"PowerSeries","id":""}-->',
+        '<!--tauceti-target:v1 {"focus":"PowerSeries","id":"x","fp_rule":NaN}-->',
+        '<!--tauceti-target:v1 {not json}-->',
+    ])
+    with fake_api({f"repos/{CODE}/pulls/7": {"user": {"login": WRITER}, "body": body}}, {}):
+        fact = collect_assess.marker_fact(7, CODE)
+    assert fact == {"author": WRITER, "markers": [
+        target(),
+        {"focus": AREA, "id": "PowerSeries.0.2", "fp": None, "fp_rule": None, "roadmap_sha": None, "partial": True},
+        {"focus": AREA, "id": "PowerSeries.0.3", "fp": None, "fp_rule": None, "roadmap_sha": None, "partial": False},
+    ]}, fact
+    with fake_api({f"repos/{CODE}/pulls/7": {"user": {"login": WRITER}, "body": None}}, {}):
+        assert collect_assess.marker_fact(7, CODE) == {"author": WRITER, "markers": []}
+    with fake_api({}, {}):
+        assert collect_assess.marker_fact(7, CODE) is None
 
 
 # ----- the workflows ----------------------------------------------------------------------------

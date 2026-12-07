@@ -12,7 +12,8 @@ Beyond the diff it answers four questions about the records the pull request add
 * is each roadmap commit they name in the base branch's history?
 * for each credit they cite: is it on the credit chain of the record's section and fingerprint in
   the claims repository, and who wrote it?
-* for each target marker they cite: who opened the content repository's pull request?
+* for each target marker they cite: who opened the content repository's pull request, and which
+  target markers does its body carry?
 
 Run as: collect_assess.py --repo O/R --pr N --out bundle.json [--claims-repo O/R]
 """
@@ -27,7 +28,10 @@ import argparse  # noqa: E402
 import datetime  # noqa: E402
 import json  # noqa: E402
 import pathlib  # noqa: E402
+import re  # noqa: E402
 import sys  # noqa: E402
+
+from tauceti_tools import survey_facts  # noqa: E402
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -101,11 +105,43 @@ def credit_fact(record, oid, claims_repo=CLAIMS_REPO):
             "author": data.get("author")}
 
 
+def _reject_constant(constant):
+    raise ValueError(f"invalid JSON constant {constant}")
+
+
+def target_markers(body):
+    """The well-formed target markers in a pull request body, in order, each as `{"focus", "id",
+    "fp", "fp_rule", "roadmap_sha", "partial"}`.
+
+    A marker needs a non-empty string `focus` and `id`, its section identity. Each field of the
+    authoring basis (`fp`, `fp_rule`, `roadmap_sha`) is None where the marker lacks it or it has the
+    wrong type, so a marker written before those fields existed is still read.
+    """
+    def text(value):
+        return value if isinstance(value, str) and value else None
+
+    found = []
+    for match in re.finditer(survey_facts.SPEC["target_pattern"], body or ""):
+        try:
+            data = json.loads(match.group(1), parse_constant=_reject_constant)
+        except ValueError:
+            continue
+        if not isinstance(data, dict) or not text(data.get("focus")) or not text(data.get("id")):
+            continue
+        rule = data.get("fp_rule")
+        found.append({"focus": data["focus"], "id": data["id"], "fp": text(data.get("fp")),
+                      "fp_rule": rule if isinstance(rule, int) and not isinstance(rule, bool) else None,
+                      "roadmap_sha": text(data.get("roadmap_sha")), "partial": data.get("partial") is True})
+    return found
+
+
 def marker_fact(number, repo=CODE_REPO):
+    """Who opened the content repository's pull request `number`, and the target markers its body
+    carries. Forgejo serves `user.login` and `body` in the same shape."""
     pull = api_or_none(f"repos/{repo}/pulls/{number}")
     if pull is None:
         return None
-    return {"author": (pull.get("user") or {}).get("login")}
+    return {"author": (pull.get("user") or {}).get("login"), "markers": target_markers(pull.get("body"))}
 
 
 def facts_for(added, base_repo, main_sha, claims_repo=CLAIMS_REPO, code_repo=CODE_REPO):

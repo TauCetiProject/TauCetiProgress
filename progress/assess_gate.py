@@ -11,7 +11,8 @@ What this gate proves: one file in one roadmap directory, a regular file, record
 each record well formed, at most `MAX_RECORDS` of them, all judged against one revision R that is
 reachable from the content repository's documentation branch and carries the Mathlib pin they name,
 against a roadmap commit on the base branch, each naming evidence that exists and belongs to its
-section, and each stating truly whether its auditor wrote any of that evidence. The auditor is the
+section (a credit of its section and fingerprint, a pull request carrying a target marker for its
+section), and each stating truly whether its auditor wrote any of that evidence. The auditor is the
 account that opened the pull request. An auditor may judge evidence it wrote, since some projects
 publish work and audits from one account; the record says so and the gate checks that it does.
 What the gate cannot prove is that a verdict is right.
@@ -137,15 +138,29 @@ def evidence_key(item):
     return f"{item['kind']}:{item['ref']}"
 
 
+def section_markers(fact, section):
+    """The target markers of a marker fact that name `section` by focus and id."""
+    markers = fact.get("markers")
+    return [m for m in markers if isinstance(m, dict) and m.get("focus") == section["focus"]
+            and m.get("id") == section["id"]] if isinstance(markers, list) else []
+
+
 def check_evidence(added, evidence_facts, auditor):
-    """Each piece of evidence is known, and each record's `independent` is what its evidence's
-    authors make it.
+    """Each piece of evidence is known and belongs to its record's section, and each record's
+    `independent` is what its evidence's authors make it. Returns, per marker cited, the markers
+    that matched, with their fingerprints and `partial` flags.
+
+    A credit must be of the record's section and fingerprint. A marker must be carried by the
+    pull request cited and name the record's section by focus and id; its fingerprint may differ
+    from the record's, since an assessment may judge work done against an older text of the
+    section, and a partial marker counts, since several may together complete one.
 
     A credit's author is the `author` of its record, read from the claims repository at a commit on
     the credit chain of the record's own section and fingerprint. A marker's author is the author of
     the content repository's pull request that carries it. An author that could not be read makes
     a record not independent; it is not a refusal by itself.
     """
+    matched = []
     for record, _ in added:
         authors = []
         for item in record["evidence"]:
@@ -153,6 +168,15 @@ def check_evidence(added, evidence_facts, auditor):
             fact = (evidence_facts or {}).get(key)
             if not fact:
                 _refuse(f"evidence {key} was not found")
+            if item["kind"] == "marker":
+                section = record["section"]
+                found = section_markers(fact, section)
+                if not found:
+                    _refuse(f"pull request #{item['ref']} carries no target marker for "
+                            f"{section['focus']}/{section['id']}")
+                matched.append({"record": record["id"], "ref": item["ref"], "record_fp": record["fp"],
+                                "markers": [{k: m.get(k) for k in ("fp", "fp_rule", "partial")}
+                                            for m in found]})
             if item["kind"] == "credit":
                 if fact.get("on_chain") is not True:
                     _refuse(f"credit {item['ref'][:12]} is not on the credit chain of "
@@ -177,12 +201,13 @@ def check_evidence(added, evidence_facts, auditor):
             _refuse(f"record {rid} says independent: true, but {auditor} wrote evidence {key}")
         _refuse(f"record {rid} says independent: true, but the author of evidence {key} could not "
                 f"be read")
+    return matched
 
 
 def decide(pr, changed_files, tree_entries, old_text, new_bytes, base_repo, *, main_sha="",
            area_exists=None, old_path=None, revision=None, roadmap_commits=None, evidence=None):
     """Run the whole gate. Returns `{"area", "parent", "path", "head_sha", "main_sha", "records",
-    "blob"}` or raises `Refused`.
+    "blob", "markers"}` or raises `Refused`; `markers` is what `check_evidence` matched.
 
     `old_text` is the file at freshly read `main_sha` (None when absent there) and `old_path` the
     path it was read from. `revision` is `{"sha", "ref", "reachable", "mathlib"}` for the records'
@@ -208,10 +233,10 @@ def decide(pr, changed_files, tree_entries, old_text, new_bytes, base_repo, *, m
     r = check_records(added, area=area, prefix=prov["revision_prefix"], auditor=prov["author"])
     check_revision(revision, r, {rec["mathlib"] for rec, _ in added})
     check_roadmap_commits(added, roadmap_commits)
-    check_evidence(added, evidence, prov["author"])
+    markers = check_evidence(added, evidence, prov["author"])
     return {"area": area, "parent": parent, "path": path, "head_sha": prov["head_sha"],
             "main_sha": main_sha, "records": [rec["id"] for rec, _ in added],
-            "blob": git_blob_sha(new_bytes)}
+            "blob": git_blob_sha(new_bytes), "markers": markers}
 
 
 def main(argv=None):
@@ -249,4 +274,8 @@ def main(argv=None):
             {k: result[k] for k in ("area", "parent", "path", "head_sha", "main_sha", "blob")},
             indent=2), encoding="utf-8")
     print(f"ALLOWED: {result['path']}: {len(result['records'])} record(s), head {result['head_sha'][:7]}")
+    for m in result["markers"]:
+        seen = ", ".join(f"fp {x['fp'] or 'unknown'}" + (" (partial)" if x["partial"] else "")
+                         for x in m["markers"])
+        print(f"  record {m['record'][:12]} at fp {m['record_fp']}: #{m['ref']} marks the section at {seen}")
     return 0
