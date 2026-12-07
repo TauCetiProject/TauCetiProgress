@@ -152,13 +152,15 @@ paths, and the forge is asked to confirm that the PR carries no roadmap label. A
 `roadmap/none` and `roadmap/Unknown` included, is kept as the answer. This applies inside a window;
 a roadmap's first window is still placed by its labelled work.
 
-One kind of PR enters a report from outside its window. A mainline commit that names its PR only in a
-`Source-PR` citation was invisible to readers that looked at subjects alone, and reports written by
-them moved the cursor past it. A PR labelled for the roadmap, landed by such a commit at or behind
-the cursor, and listed in no section is carried into the next section's `prs`; the plan names it
-under `carried`, one row per such commit with its landing date, and `facts` attributes its
-declarations. The merge gate holds a section's `prs` to the same two sources: each must be cited on
-the first-parent chain of its window, or meet this carry rule.
+One kind of PR enters a report from outside its window: one a report moved its cursor past without
+seeing. Its label came after the window closed (a relabel, or a labeller outage), or its commit named
+it only in a `Source-PR` citation that earlier readers did not look at. A PR labelled for the roadmap,
+landed at or behind the cursor, and listed in no section is carried into the next section's `prs`;
+the plan names it under `carried`, one row per commit citing it with its landing date, and `facts`
+attributes its declarations. A section carries at most 20, earliest landing first; the rest ride
+later sections. The merge gate holds a section's `prs` to the same two sources: each must be cited on
+the first-parent chain of its window, or meet this carry rule. A PR that one roadmap reported and a
+relabel then moved to another is carried there too, and so appears in both.
 
 Wall-clock time is used only for display. A cursor made of timestamps would be wrong: a worker
 clock running fast advances it past PRs whose merge times then fall *before* the stored cursor, and

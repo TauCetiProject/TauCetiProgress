@@ -448,14 +448,30 @@ def test_a_carried_pr_is_carried_once():
         assert got["prs"] == [4] and got["carried"] == [], got
 
 
-def test_only_citation_only_commits_are_carried():
-    """#1 has its number in the subject, so every reader saw it; a section that omits it reflects
-    its label at the time, and the window stays the only authority for such a PR."""
+def test_a_labelled_pr_a_section_omitted_is_carried_whatever_its_subject():
+    """#1 has its number in the subject, yet a section that omits it had no label to find it by:
+    the label came after the window closed."""
     with tempfile.TemporaryDirectory() as code, tempfile.TemporaryDirectory() as roadmap:
         shas = passed_history(code)
         make_roadmap(roadmap, {"Curves": reported("Curves", shas[0], shas[3], [3])})
         got = plan_against(code, roadmap, shas[4], {"Curves": [1, 2, 3, 4]})
-        assert got["prs"] == [4, 2], got["prs"]
+        assert got["prs"] == [4, 2, 1], got["prs"]
+        assert [(c["number"], c["sha"]) for c in got["carried"]] == [(2, shas[2]), (1, shas[1])], got["carried"]
+
+
+def test_a_section_carries_the_earliest_landings_up_to_the_limit():
+    with tempfile.TemporaryDirectory() as code, tempfile.TemporaryDirectory() as roadmap:
+        shas = passed_history(code)
+        make_roadmap(roadmap, {"Curves": reported("Curves", shas[0], shas[3], [3])})
+        orig, plan.PASSED_CARRY_LIMIT = plan.PASSED_CARRY_LIMIT, 1
+        try:
+            got = plan_against(code, roadmap, shas[4], {"Curves": [1, 2, 3, 4]})
+        finally:
+            plan.PASSED_CARRY_LIMIT = orig
+        assert got["prs"] == [4, 1], got["prs"]
+        # A reader checking a section applies no limit: any of them may be carried.
+        behind = plan.PassedCitations(code, shas[4]).behind(shas[3], {1: None, 2: None, 3: None}, set())
+        assert list(behind) == [3, 2, 1], behind
 
 
 def test_a_first_report_carries_nothing():

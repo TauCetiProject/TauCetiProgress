@@ -444,12 +444,19 @@ def area_window(repo_dir, area_prs, from_sha, to_sha, commit_prs=(), **history):
     return [n for n in numbers if n in wanted]
 
 
-class PassedCitations:
-    """Mainline commits that cite their PR by `Source-PR` alone, by position on the chain to `to_sha`.
+# Most pull requests one section carries from behind its cursor; the rest ride later sections.
+# On 7 Dec 2026 HeegaardFloer had 92 labelled, landed pull requests in no section.
+PASSED_CARRY_LIMIT = 20
 
-    Readers before #52 saw only subjects, so a report whose window held such a commit left its PR
-    out and moved the cursor past it (#58). `behind` finds those for one roadmap, so its next
-    section can carry them. One history read serves every roadmap in a plan.
+
+class PassedCitations:
+    """Mainline commits that cite a PR, by position on the chain to `to_sha`.
+
+    A report moves its cursor past a PR it could not see: readers before #52 saw only subjects and
+    missed a `Source-PR` citation (#58), and a PR labelled after its window closed, by a relabel or
+    after a labeller outage, was in no label history when the window was planned. `behind` finds
+    those for one roadmap, so its next section can carry them. One history read serves every
+    roadmap in a plan.
     """
 
     def __init__(self, repo_dir, to_sha, **history):
@@ -460,15 +467,17 @@ class PassedCitations:
             chain = window.git(["rev-list", "--first-parent", self._to_sha, "--"], self._repo_dir).split()
             self._position = {sha: i for i, sha in enumerate(chain)}  # newest first
             self._rows = [(self._position[sha], sha, number) for sha, number
-                          in window.citation_only_prs(self._repo_dir, self._to_sha, **self._history)]
+                          in window.citation_only_prs(self._repo_dir, self._to_sha, numbered=True,
+                                                      **self._history)]
 
-    def behind(self, cursor, area_prs, reported):
+    def behind(self, cursor, area_prs, reported, limit=None):
         """`{pr_number: [sha, ...]}`, newest first: labelled, landed at or behind `cursor`, in no section.
 
-        Every citation-only commit of a carried PR is kept, so a later empty landing of it, behind
-        the cursor or in the new window, does not hide the one that made the change. `reported` is
-        every number the roadmap's sections list. Unlike a window, this does trust that list: a
-        section claiming a number only stops that number being carried.
+        Every commit citing a carried PR is kept, so a later empty landing of it, behind the cursor
+        or in the new window, does not hide the one that made the change. `reported` is every number
+        the roadmap's sections list. Unlike a window, this does trust that list: a section claiming
+        a number only stops that number being carried. `limit` keeps the PRs that landed earliest;
+        a reader checking a section passes none, since any of them may be carried.
         """
         self._load()
         at = self._position.get(cursor)
@@ -478,6 +487,10 @@ class PassedCitations:
         for i, sha, number in self._rows:
             if i >= at and number in area_prs and number not in reported:
                 found.setdefault(number, []).append(sha)
+        if limit is not None and len(found) > limit:
+            # Rows are newest first, so each PR's last commit is its earliest landing.
+            keep = sorted(found, key=lambda number: self._position[found[number][-1]])[-limit:]
+            found = {number: shas for number, shas in found.items() if number in keep}
         return found
 
 
@@ -874,7 +887,8 @@ def build_plan(
         # not see. It rides in this section's `prs`, since the cursor cannot go back for it.
         carried = {}
         if not bootstrapped:
-            carried = passed.behind(from_sha, area_prs, files.reported_prs(progress_text))
+            carried = passed.behind(from_sha, area_prs, files.reported_prs(progress_text),
+                                    limit=PASSED_CARRY_LIMIT)
         if not fresh and not carried:
             skipped.append(f"{area}: nothing new since {from_sha[:7]}")
             return

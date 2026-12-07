@@ -377,8 +377,9 @@ def first_parent_prs(repo_dir, revision, *, repository=None, legacy_repository=N
 
 
 def citation_only_prs(repo_dir, revision, *, repository=None, legacy_repository=None, legacy_through=None,
-                      migration=None, repository_id=None):
+                      migration=None, repository_id=None, numbered=False):
     """`(sha, number)` for first-parent commits that name their PR only in `Source-PR`, newest first.
+    With `numbered`, commits whose subject carries the number are returned as well.
 
     For finding work a subject-only reader passed, across history every earlier plan has already
     accepted. So it must not refuse where they did not: a commit whose citation is unreadable or
@@ -407,7 +408,7 @@ def citation_only_prs(repo_dir, revision, *, repository=None, legacy_repository=
         except ProvenanceError:
             continue
         cited.setdefault(number, set()).add(citation)
-        if unnumbered:
+        if unnumbered or numbered:
             rows.append((sha, number))
     return [(sha, number) for sha, number in rows if len(cited[number]) == 1]
 

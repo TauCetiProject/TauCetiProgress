@@ -195,7 +195,7 @@ def test_a_carried_pr_keeps_its_change_when_it_landed_again_empty():
             assert by == {"TauCeti.alpha": 101, "TauCeti.beta": 102}, by
 
 
-def test_a_carried_commit_must_be_a_citation_only_commit_behind_the_window():
+def test_a_carried_commit_must_cite_its_pr_behind_the_window():
     def refused(tmp, from_sha, to_sha, prs, carried):
         try:
             facts.collect(tmp, from_sha, to_sha, pr_numbers=prs, carried=carried, docs=docs_for(to_sha))
@@ -206,7 +206,9 @@ def test_a_carried_commit_must_be_a_citation_only_commit_behind_the_window():
 
     with tempfile.TemporaryDirectory() as tmp:
         root, first, second = repo_with_two_prs(tmp)
-        refused(tmp, first, second, [102, 101], {first: 101})  # every reader saw `(#101)`
+        got = facts.collect(tmp, first, second, pr_numbers=[102, 101], carried={first: 101}, docs=docs_for(second))
+        assert got is not None  # a numbered subject is carried too: its label may have come late
+        refused(tmp, first, second, [102, 101], {first: 102})  # the commit cites another PR
     with tempfile.TemporaryDirectory() as tmp:
         root, first, second = repo_with_a_citation_only_pr(tmp)
         refused(tmp, first, second, [102, 101], {first: 102})  # the commit cites another PR

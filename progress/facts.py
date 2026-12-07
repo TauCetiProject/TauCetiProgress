@@ -226,8 +226,7 @@ def pr_commits(repo_dir, from_sha, to_sha, numbers, carried=None, **history):
     """The first-parent merge commits attributed to a selected set of PRs.
 
     `carried` is `{sha: number}` for selected PRs that landed at or before `from_sha` (see
-    `plan.PassedCitations`), one entry per commit; each must be a commit there that cites that PR
-    by `Source-PR` alone.
+    `plan.PassedCitations`), one entry per commit; each must be a commit there that cites that PR.
     """
     wanted = set(numbers)
     result = {}
@@ -235,9 +234,9 @@ def pr_commits(repo_dir, from_sha, to_sha, numbers, carried=None, **history):
         if number is not None and number in wanted:
             result[sha.strip()] = number
     if carried:
-        passed = set(window.citation_only_prs(repo_dir, from_sha, **history))
+        passed = set(window.citation_only_prs(repo_dir, from_sha, numbered=True, **history))
         if any(pair not in passed or pair[1] not in wanted for pair in carried.items()):
-            raise window.GitError("a carried pull request is not a citation-only commit behind the window")
+            raise window.GitError("a carried pull request is not a commit citing it behind the window")
         result.update(carried)
     return result
 
