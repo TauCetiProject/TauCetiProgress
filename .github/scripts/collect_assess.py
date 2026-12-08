@@ -10,7 +10,7 @@ Beyond the diff it answers four questions about the records the pull request add
 * is their revision R reachable from the content repository's `docgen` branch, and what Mathlib
   revision does R's `lake-manifest.json` pin?
 * is each roadmap commit they name in the base branch's history?
-* for each credit they cite: is it on the credit chain of the record's section and fingerprint in
+* for each credit they cite: is it on a credit chain of the record's section (at any fingerprint) in
   the claims repository, and who wrote it?
 * for each target marker they cite: who opened the content repository's pull request, and which
   target markers does its body carry?
@@ -84,14 +84,26 @@ def api_or_none(path):
         raise
 
 
+def section_chains(record, claims_repo=CLAIMS_REPO):
+    """The tips of the credit chains of `record`'s section, one per `<fp_rule>/<fp>`, the record's
+    own fingerprint first and the rest in ref order."""
+    section = record["section"]
+    prefix = f"{CREDIT_NS}/{section['focus']}/{section['id']}/"
+    rows = collect.gh_api_paged(f"repos/{claims_repo}/git/matching-refs/{prefix.removeprefix('refs/')}")
+    own = f"{prefix}{record['fp_rule']}/{record['fp']}"
+    tips = {}
+    for row in rows:
+        ref = row.get("ref") if isinstance(row, dict) else None
+        sha = ((row.get("object") or {}).get("sha") or "") if isinstance(row, dict) else ""
+        if isinstance(ref, str) and ref.startswith(prefix) and ref.count("/") == prefix.count("/") + 1 and sha:
+            tips[ref] = sha
+    return [tips[ref] for ref in sorted(tips, key=lambda ref: (ref != own, ref))]
+
+
 def credit_fact(record, oid, claims_repo=CLAIMS_REPO):
     """What the claims repository says about credit `oid` cited by `record`."""
-    section = record["section"]
-    ref = f"{CREDIT_NS}/{section['focus']}/{section['id']}/{record['fp_rule']}/{record['fp']}"
-    tip = api_or_none(f"repos/{claims_repo}/git/ref/{ref.removeprefix('refs/')}")
-    tip_sha = ((tip or {}).get("object") or {}).get("sha") or ""
-    # The commit API also serves objects that only a fork holds, so the chain is what vouches for it.
-    if not tip_sha or not reachable(claims_repo, oid, tip_sha):
+    # The commit API also serves objects that only a fork holds, so a chain is what vouches for it.
+    if not any(reachable(claims_repo, oid, tip) for tip in section_chains(record, claims_repo)):
         return {"on_chain": False}
     commit = collect.gh_api(f"repos/{claims_repo}/git/commits/{oid}")
     try:

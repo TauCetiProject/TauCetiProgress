@@ -360,10 +360,11 @@ base branch plus one to twenty records, and the whole file must parse. Every add
   and the Mathlib commit R pins;
 - names a roadmap commit in the base branch's history;
 - names as auditor the account that opened the pull request;
-- names evidence that exists and belongs to its section: a credit must be on the credit chain of
-  the record's own section and fingerprint, and be a credit of that section and fingerprint; a
-  marker's pull request must exist in the content repository and its body must carry a
-  `tauceti-target:v1` marker whose `focus` and `id` are the record's `section`;
+- names evidence that exists and belongs to its section: a credit must be on a credit chain of the
+  record's section (`refs/tauceti-credits/v1/<focus>/<id>/<fp_rule>/<fp>`, any `<fp_rule>/<fp>`)
+  and be a credit of that section by `focus` and `id`; a marker's pull request must exist in the
+  content repository and its body must carry a `tauceti-target:v1` marker whose `focus` and `id`
+  are the record's `section`;
 - states `independent` truly. A credit's author is the `author` of its record, read from the
   claims repository at that commit on the credit chain; a marker's author is the author of the
   content repository's pull request. The gate computes the value from those authors and refuses
@@ -373,10 +374,13 @@ An auditor may judge evidence it wrote, and an evidence author that cannot be re
 refusal: projects whose workers and auditors publish from one account would otherwise have every
 assessment refused. Such a record lands with `independent: false`, which readers can weigh.
 
-A marker is matched on section identity alone. Its `fp`, `fp_rule` and `roadmap_sha` may differ
-from the record's or be missing: judging work done against an older text of the section, or a
-marker written before those fields existed, is an intended use, and the record's own `fp` says
-which text the verdict is about. A `partial` marker counts as evidence, `confirms` included, since
+A credit and a marker are matched on section identity alone. A credit's `fp` and `fp_rule`, and a
+marker's `fp`, `fp_rule` and `roadmap_sha`, may differ from the record's or (for a marker) be
+missing: judging work done against an older text of the section, such as a credit queued for
+review when the section's text was strengthened, or a marker written before those fields existed,
+is an intended use, and the record's own `fp` says which text the verdict is about. The collector
+lists the section's credit chains (one paginated `git/matching-refs` read) and asks whether the
+credit is reachable from each, the record's own fingerprint first, until one answers. A `partial` marker counts as evidence, `confirms` included, since
 several partial pull requests may together complete a section; the verdict says whether the
 evidence listed does. The gate prints, for each marker cited, the fingerprints and `partial` flags
 of the markers that matched, so a reader of the run can see what the verdict was set against.

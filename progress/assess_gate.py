@@ -11,8 +11,8 @@ What this gate proves: one file in one roadmap directory, a regular file, record
 each record well formed, at most `MAX_RECORDS` of them, all judged against one revision R that is
 reachable from the content repository's documentation branch and carries the Mathlib pin they name,
 against a roadmap commit on the base branch, each naming evidence that exists and belongs to its
-section (a credit of its section and fingerprint, a pull request carrying a target marker for its
-section), and each stating truly whether its auditor wrote any of that evidence. The auditor is the
+section (a credit of its section on one of that section's credit chains, a pull request carrying a
+target marker for its section), and each stating truly whether its auditor wrote any of that evidence. The auditor is the
 account that opened the pull request. An auditor may judge evidence it wrote, since some projects
 publish work and audits from one account; the record says so and the gate checks that it does.
 What the gate cannot prove is that a verdict is right.
@@ -150,13 +150,14 @@ def check_evidence(added, evidence_facts, auditor):
     `independent` is what its evidence's authors make it. Returns, per marker cited, the markers
     that matched, with their fingerprints and `partial` flags.
 
-    A credit must be of the record's section and fingerprint. A marker must be carried by the
-    pull request cited and name the record's section by focus and id; its fingerprint may differ
-    from the record's, since an assessment may judge work done against an older text of the
-    section, and a partial marker counts, since several may together complete one.
+    A credit must be on a credit chain of the record's section, at any fingerprint, and be a credit
+    of that section by focus and id. A marker must be carried by the pull request cited and name the
+    record's section by focus and id. Either may carry a fingerprint other than the record's, since
+    an assessment may judge work done against an older text of the section; a partial marker counts,
+    since several may together complete one.
 
     A credit's author is the `author` of its record, read from the claims repository at a commit on
-    the credit chain of the record's own section and fingerprint. A marker's author is the author of
+    a credit chain of the record's section. A marker's author is the author of
     the content repository's pull request that carries it. An author that could not be read makes
     a record not independent; it is not a refusal by itself.
     """
@@ -178,15 +179,13 @@ def check_evidence(added, evidence_facts, auditor):
                                 "markers": [{k: m.get(k) for k in ("fp", "fp_rule", "partial")}
                                             for m in found]})
             if item["kind"] == "credit":
+                section = record["section"]
                 if fact.get("on_chain") is not True:
-                    _refuse(f"credit {item['ref'][:12]} is not on the credit chain of "
-                            f"{record['section']['focus']}/{record['section']['id']} at fp "
-                            f"{record['fp_rule']}:{record['fp']}")
-                pair = (fact.get("focus"), fact.get("id"), fact.get("fp_rule"), fact.get("fp"))
-                want = (record["section"]["focus"], record["section"]["id"], record["fp_rule"], record["fp"])
-                if fact.get("kind") != "credit" or pair != want:
-                    _refuse(f"credit {item['ref'][:12]} is not a credit of the section and "
-                            f"fingerprint the record judges")
+                    _refuse(f"credit {item['ref'][:12]} is not on any credit chain of "
+                            f"{section['focus']}/{section['id']}")
+                if fact.get("kind") != "credit" or (fact.get("focus"), fact.get("id")) != (
+                        section["focus"], section["id"]):
+                    _refuse(f"credit {item['ref'][:12]} is not a credit of the section the record judges")
             authors.append((key, fact.get("author")))
         stated = record["independent"]
         if stated == assessments.independence((a for _, a in authors), auditor):
