@@ -559,7 +559,8 @@ exactly once, as `{"kind", "ref", "supports"}` with `supports` true, false or nu
 piece of evidence that supports completion, names at least one declaration, none that is `sorried`,
 and at least one that is `present`, a TauCeti declaration whose statement the prompt showed; an
 answer resting on `unchecked` Mathlib declarations alone is refused, and the prompt asks for
-`incomplete` (or `not-assessed`) with a reason saying the mathematics appears to be in Mathlib.
+`not-assessed` with a reason saying the mathematics appears to be in Mathlib: unchecked statements
+establish no missing requirement, which `incomplete` is reserved for.
 `rejects` and `incomplete` give every piece `false`; `not-assessed` gives every piece `null`.
 
 **`apply`** checks the answer again, appends the record to `ASSESSMENTS.md` in the roadmap's

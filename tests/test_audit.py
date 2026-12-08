@@ -761,7 +761,10 @@ def test_a_confirmation_needs_a_tauceti_statement_beside_mathlib():
         got = audit.check_answer(w.load("plan"), w.load("facts"), "```json\n" + json.dumps(
             answer_obj(declarations=["Mathlib.foo", "TauCeti.alpha"])) + "\n```")
         assert [d["status"] for d in got["declarations"]] == ["unchecked", "present"]
-        assert "the mathematics appears to be in Mathlib" in render(w)
+        prompt = " ".join(render(w).split())
+        assert "the mathematics appears to be in Mathlib" in prompt
+        assert "established by Mathlib alone, answer `not-assessed`" in prompt
+        assert "establish no missing requirement" in prompt and "answer `incomplete`" not in prompt
 
 
 def test_check_refusals():
@@ -796,7 +799,7 @@ def test_check_refusals():
             (answer_obj(declarations=[]), "names at least one declaration"),
             (answer_obj(declarations=["TauCeti.alpha", "TauCeti.beta"]), "sorried declaration(s): TauCeti.beta"),
             (answer_obj(declarations=["TauCeti.alpha", "TauCeti.alpha"]), "twice"),
-            (answer_obj(declarations=["Mathlib.foo"]), "Mathlib declarations alone cannot confirm"),
+            (answer_obj(declarations=["Mathlib.foo"]), "Mathlib declarations alone cannot confirm (answer not-assessed)"),
             (answer_obj(reason="x" * 1201), "the limit is 1200"),
             (answer_obj(reason="# Heading\nbody"), "heading line"),
             (answer_obj(reason="hidden <!-- comment -->"), "HTML comment"),

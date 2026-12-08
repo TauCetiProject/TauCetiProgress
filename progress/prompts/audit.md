@@ -74,8 +74,9 @@ __EVIDENCE_TEMPLATE__
     `supports: false` to each that does not.
   - `rejects`: no piece of evidence supports completion, but you do not find the section itself
     incomplete (it may be covered by material not under review). Every `supports` is `false`.
-  - `incomplete`: the section itself is incomplete at this revision: something it requires is not
-    in the library. Every `supports` is `false`.
+  - `incomplete`: the section itself is incomplete at this revision: you have identified a
+    requirement of the section that is not met in the library, and `reason` names it. Every
+    `supports` is `false`.
   - `not-assessed`: you cannot judge, for example because the statements you need are cut or
     missing. Every `supports` is `null`.
 - `evidence` judges every piece of evidence listed above exactly once, by its `kind` and `ref`, and
@@ -84,8 +85,9 @@ __EVIDENCE_TEMPLATE__
   `missing` and none listed as removed or renamed since. A `confirms` answer names at least one,
   none marked `sorried`, and at least one Tau Ceti declaration marked `present`, whose statement you
   were shown: Mathlib declarations alone cannot confirm a section. If the section appears to be
-  established by Mathlib alone, answer `incomplete` (or `not-assessed` if you cannot judge it at
-  all), and say in `reason` that the mathematics appears to be in Mathlib.
+  established by Mathlib alone, answer `not-assessed` and say in `reason` that the mathematics
+  appears to be in Mathlib. That is not `incomplete`: Mathlib statements you were not shown
+  establish no missing requirement.
 - `reason` says why, in at most 1,200 characters of plain text: no headings, no HTML comments, no
   markup that hides text. Say which requirement of the section is or is not met, by which
   declaration. It is published with the verdict.

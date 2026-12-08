@@ -960,7 +960,7 @@ def check_answer(plan, facts, text):
             _refuse(f"a confirms verdict relies on sorried declaration(s): {', '.join(sorried)}")
         if not any(d["status"] == "present" for d in relied):
             _refuse("a confirms verdict relies on at least one TauCeti declaration whose statement is given; "
-                    "Mathlib declarations alone cannot confirm (answer incomplete, or not-assessed)")
+                    "Mathlib declarations alone cannot confirm (answer not-assessed)")
     try:
         assessments.check_reason(answer["reason"])
     except files.FormatError as exc:
