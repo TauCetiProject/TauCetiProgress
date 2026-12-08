@@ -431,6 +431,7 @@ audit facts  --plan PLAN --code-dir DIR --out FACTS
 audit prompt --plan PLAN --facts FACTS                   (prints the prompt)
 audit check  --plan PLAN --facts FACTS --answer FILE     (exit 1 and a FAIL: line on a finding)
 audit apply  --plan PLAN --facts FACTS --answer FILE --roadmap-dir DIR --auditor LOGIN [--at TIME]
+audit statements [--out PATH]                            (the current statements file, see below)
 ```
 
 **`plan`** reads the section's `tauceti-section-material/v1` file (the roadmap repository's
@@ -441,14 +442,39 @@ checks it before using it: `fp` must be the SHA-256 of the pieces the roadmap re
 itself; `fp_shown` its first 12 digits; each `parts` entry the hash of its piece; and
 `roadmap_commit` a commit, not null. `section.focus` is the roadmap's area, `Completed/<Area>` for
 an archived one, and must agree with `roadmap.path` and `roadmap.archived`. It then reads the
-evidence under review and fetches `facts.json.gz` and `statements.json.gz` from the docs base, as `plan` does for
-reports. Both must describe one commit, R; when they do not, the site is redeploying and `plan` exits
-76. R must be in the content checkout and reachable from `--ref` (default `origin/docgen`), and its
+evidence under review and fetches `facts.json.gz` from the docs base, as `plan` does for reports,
+and takes `statements.json.gz` from the shared cache described below, downloading it only for a
+build not yet cached. Both must describe one commit, R; when they do not, the site is redeploying
+and `plan` exits 76. R must be in the content checkout and reachable from `--ref` (default `origin/docgen`), and its
 `lake-manifest.json` must pin the Mathlib commit the statements file names. The plan
 (`tauceti-audit-plan/v1`) holds the material, the area and the roadmap's directory, both forms of
 the fingerprint, the evidence, R, its Mathlib commit and both pins,
 and each pinned file is kept beside it under a hash-named sibling, as with `plan --out`; keep them
 together.
+
+**The statements cache.** The statements file is tens of megabytes, so one copy per documentation
+build is kept on each host, in the facts cache (`TAUCETI_FACTS_CACHE`, or the default above), at
+`<sha256 of the docs base>/pages/<source commit>/<sha256 of the file>/statements.json.gz`. The site
+publishes no hash of the file, so discovery first reads `<docs base>/SOURCE_SHA` (41 bytes) and
+looks for a copy under that commit: one is used when its bytes hash to its directory name and its
+own `source_commit` is that commit. Otherwise the file is downloaded, written atomically into the
+cache (a corrupt copy at that name is replaced), and refused with exit 76 when it describes another
+commit than `SOURCE_SHA`. A cached build costs one 41-byte request; a new one adds the download. If
+`SOURCE_SHA` cannot be read the file is downloaded as before. Restoring a plan's pin reads the
+hash-named sibling, then the cache, then the live file.
+
+**`statements`** gives a caller the current export without planning an audit. It makes sure the
+current build's file is cached and prints
+
+```
+source_commit: <commit>
+statements_sha256: <sha256 of the compressed file>
+path: <the cached file, or PATH with --out>
+```
+
+With `--out PATH` the file is hard-linked (or copied) to PATH. It exits 0; 76 with the line
+`audit statements: documentation-generation-changed: ...` that `plan` prints when the site is
+mid-deploy; and 1 with one `audit statements: ...` line on any other failure.
 
 Evidence is `credit:<record id>` or `marker:<pull request number>` on the command line, or entries
 of a `tauceti-audit-evidence/v1` file:

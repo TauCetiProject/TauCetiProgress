@@ -311,6 +311,37 @@ def cmd_audit_plan(args):
     return 0
 
 
+def cmd_audit_statements(args):
+    from . import statements as statements_mod
+    from .docs import ConfigurationError, DocsError, DocsGenerationChanged, store
+
+    try:
+        reader = statements_mod.discover()
+        if not reader.share():
+            raise DocsError(f"cannot keep {statements_mod.FILENAME} at {reader.cache_path}")
+        path = reader.cache_path
+        if args.out:
+            path = pathlib.Path(args.out)
+            tmp = path.with_name(f".tmp-{path.name}")
+            tmp.unlink(missing_ok=True)
+            try:
+                os.link(reader.cache_path, tmp)
+                os.replace(tmp, path)
+            except OSError:
+                tmp.unlink(missing_ok=True)
+                if not store(path, reader.cache_path.read_bytes()):
+                    raise DocsError(f"cannot write {path}") from None
+    except DocsGenerationChanged as exc:
+        return _generation_changed("audit statements", exc)
+    except (DocsError, ConfigurationError, OSError) as exc:
+        print(f"audit statements: {' '.join(str(exc).split())}", file=sys.stderr)
+        return 1
+    print(f"source_commit: {reader.commit}")
+    print(f"statements_sha256: {reader.statements_hash}")
+    print(f"path: {path}")
+    return 0
+
+
 def _saved_statements(plan, plan_path):
     from .docs import ReplanRequired
     from .statements import Statements
@@ -415,6 +446,10 @@ def _audit_parser(sub):
     p.add_argument("--source", default=None, help="a tauceti-progress.source/v1 binding (Forgejo content)")
     p.add_argument("--out", required=True)
     p.set_defaults(audit_fn=cmd_audit_plan)
+
+    s = steps.add_parser("statements", help="the current build's statements file, from the shared cache")
+    s.add_argument("--out", default=None, help="also place the file here (a hard link or a copy)")
+    s.set_defaults(audit_fn=cmd_audit_statements)
 
     f = steps.add_parser("facts", help="the evidence expanded to declarations with statements")
     f.add_argument("--plan", required=True)

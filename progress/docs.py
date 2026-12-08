@@ -161,6 +161,17 @@ def store(path, raw):
         return False
 
 
+def cache_origin(base, cache_dir=None):
+    """The shared cache directory of one documentation origin, `<root>/<sha256(base)>/pages`.
+
+    Entries below it are `<source commit>/<sha256 of the file>/<file name>`.
+    """
+    state = pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home() / ".local/state")
+    root = pathlib.Path(cache_dir or os.environ.get("TAUCETI_FACTS_CACHE")
+                        or state / "tauceti-progress/facts")
+    return root / hashlib.sha256(base.encode()).hexdigest() / "pages"
+
+
 class Docs:
     """One hash-verified `facts.json.gz`, discovered live or restored from a saved plan's pin."""
 
@@ -185,10 +196,7 @@ class Docs:
         self.base = base.rstrip("/")
         self._bundle_file = pin.get("bundle_file") if pin else None
         self._opener = opener or self._fetch
-        state = pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home() / ".local/state")
-        root = pathlib.Path(cache_dir or os.environ.get("TAUCETI_FACTS_CACHE")
-                            or state / "tauceti-progress/facts")
-        origin = root / hashlib.sha256(self.base.encode()).hexdigest() / "pages"
+        origin = cache_origin(self.base, cache_dir)
         self._retained = False
         if pin is not None:
             cache_path = origin / pin["source_commit"] / pin["facts_sha256"] / "facts.json.gz"

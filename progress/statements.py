@@ -9,6 +9,12 @@ gives for names.
 The site serves only the current file, so a plan pins it as it pins the facts file: by source
 commit and the SHA-256 of the compressed bytes, with a hash-named copy beside the plan. A reader
 restored from a pin accepts the live file only when its bytes are the pinned ones.
+
+Copies are shared per host in the facts file's cache (`docs.cache_origin`), at
+`<source commit>/<sha256>/statements.json.gz`. The site publishes no hash of the file, only the
+documented commit in `<docs base>/SOURCE_SHA` (41 bytes), so `discover` reads that and looks the
+build up by commit; a cached copy counts only when its bytes hash to its directory name and its own
+`source_commit` is that commit.
 """
 
 import gzip
@@ -79,7 +85,7 @@ def _check_declaration(name, info):
 class Statements:
     """One hash-verified `statements.json.gz`, discovered live or restored from a plan's pin."""
 
-    def __init__(self, base=None, pin=None, opener=None, bundle_path=None):
+    def __init__(self, base=None, pin=None, opener=None, bundle_path=None, cache_dir=None, raw=None):
         if pin is not None:
             if not (isinstance(pin, dict) and pin.get("schema") == SCHEMA
                     and isinstance(pin.get("source_commit"), str) and _SHA40.match(pin["source_commit"])
@@ -87,19 +93,16 @@ class Statements:
                     and _SHA64.match(pin["statements_sha256"])):
                 raise ReplanRequired("invalid saved statements pin")
             base = pin.get("docs_base")
-        if not isinstance(base, str) or not re.match(r"\Ahttps?://[^/?#\s]+[^?#\s]*\Z", base):
-            error = ReplanRequired if pin is not None else ConfigurationError
-            raise error("invalid docs_base for the statements file")
-        self.base = base.rstrip("/")
+        self.base = _checked_base(base, ReplanRequired if pin is not None else ConfigurationError)
         self._bundle_file = pin.get("bundle_file") if pin else None
-        raw = None
-        if pin is not None and bundle_path is not None:
-            try:
-                saved = pathlib.Path(bundle_path).read_bytes()
-            except OSError:
-                saved = None
-            if saved is not None and hashlib.sha256(saved).hexdigest() == pin["statements_sha256"]:
-                raw = saved
+        self._origin = docs_mod.cache_origin(self.base, cache_dir)
+        if pin is not None:
+            shared = self._origin / pin["source_commit"] / pin["statements_sha256"] / FILENAME
+            for path in (bundle_path, shared):
+                if path is not None:
+                    raw = docs_mod.Docs._verified_copy(pathlib.Path(path), pin["statements_sha256"])
+                    if raw is not None:
+                        break
         if raw is None:
             try:
                 raw = (opener or docs_mod.Docs._fetch)(self.base + "/" + FILENAME)
@@ -142,9 +145,16 @@ class Statements:
         self.declarations = declarations
         self.statements_hash = digest
         self._raw = raw
+        self.cache_path = self._origin / self.commit / digest / FILENAME
 
     def get(self, name):
         return self.declarations.get(name)
+
+    def share(self):
+        """Put the bytes in the shared cache unless a verified copy is there; True when one is."""
+        if docs_mod.Docs._verified_copy(self.cache_path, self.statements_hash) is None:
+            store(self.cache_path, self._raw)
+        return docs_mod.Docs._verified_copy(self.cache_path, self.statements_hash) is not None
 
     def retain(self, path):
         """Write the exact bytes beside a plan, and verify them."""
@@ -160,6 +170,48 @@ class Statements:
                 **({"bundle_file": self._bundle_file} if self._bundle_file else {})}
 
 
-def discover(base=None, opener=None):
-    """The live file, fetched afresh for each audit plan."""
-    return Statements(base=base or docs_mod.DOCS_BASE, opener=opener)
+def _checked_base(base, error):
+    if not isinstance(base, str) or not re.match(r"\Ahttps?://[^/?#\s]+[^?#\s]*\Z", base):
+        raise error("invalid docs_base for the statements file")
+    return base.rstrip("/")
+
+
+def live_commit(base, opener=None):
+    """The commit `<base>/SOURCE_SHA` names, or None when it cannot be read as one."""
+    try:
+        raw = (opener or docs_mod.Docs._fetch)(base + "/SOURCE_SHA")
+    except ArtifactError:
+        return None
+    text = raw.decode("ascii", "replace").strip() if isinstance(raw, bytes) else ""
+    return text if _SHA40.match(text) else None
+
+
+def _cached(base, commit, cache_dir):
+    found = []
+    for path in sorted((docs_mod.cache_origin(base, cache_dir) / commit).glob(f"*/{FILENAME}")):
+        raw = docs_mod.Docs._verified_copy(path, path.parent.name)
+        if raw is None:
+            continue
+        try:
+            reader = Statements(base=base, cache_dir=cache_dir, raw=raw)
+        except ArtifactError:
+            continue
+        if reader.commit == commit:
+            found.append(reader)
+    # Two exports of one commit (a rebuild with another doc-gen) cannot be told apart by commit.
+    return found[0] if len(found) == 1 else None
+
+
+def discover(base=None, opener=None, cache_dir=None):
+    """The current build's file: the shared copy when `SOURCE_SHA` names a cached build, otherwise
+    downloaded and added to the cache. Raises `DocsGenerationChanged` when the downloaded file
+    describes another commit than `SOURCE_SHA` (the site is mid-deploy)."""
+    base = _checked_base(base or docs_mod.DOCS_BASE, ConfigurationError)
+    commit = live_commit(base, opener)
+    reader = _cached(base, commit, cache_dir) if commit else None
+    if reader is None:
+        reader = Statements(base=base, opener=opener, cache_dir=cache_dir)
+        if commit and reader.commit != commit:
+            raise docs_mod.DocsGenerationChanged(commit, reader.commit, FILENAME)
+        reader.share()
+    return reader

@@ -1011,6 +1011,57 @@ def test_facts_refuse_a_lost_pinned_copy_rather_than_reading_a_new_build():
         assert rc == cli.EX_DOCS_GENERATION_CHANGED and not w.facts.exists(), (rc, err)
 
 
+@contextlib.contextmanager
+def statements_site(source, raw=None):
+    """`audit statements` against a site serving `SOURCE_SHA` and `raw`, with a fresh cache."""
+    calls = []
+
+    def fetch(url):
+        calls.append(url.rsplit("/", 1)[1])
+        return (source + "\n").encode() if url.endswith("/SOURCE_SHA") else raw or statements_bundle(source)
+
+    with tempfile.TemporaryDirectory() as cache, \
+            patch.dict(os.environ, {"TAUCETI_FACTS_CACHE": cache}), \
+            patch.object(statements.docs_mod, "DOCS_BASE", BASE), \
+            patch.object(Docs, "_fetch", staticmethod(fetch)):
+        yield pathlib.Path(cache), calls
+
+
+def test_statements_prints_the_cached_file():
+    with statements_site("a" * 40) as (cache, calls):
+        rc, out, err = run("audit", "statements")
+        digest = hashlib.sha256(statements_bundle("a" * 40)).hexdigest()
+        lines = out.splitlines()
+        assert rc == 0 and lines[:2] == [f"source_commit: {'a' * 40}", f"statements_sha256: {digest}"], (rc, out, err)
+        path = pathlib.Path(lines[2].removeprefix("path: "))
+        assert len(lines) == 3 and path.is_relative_to(cache) and path.parent.name == digest
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
+        assert run("audit", "statements") == (0, out, "") and calls.count(statements.FILENAME) == 1
+
+
+def test_statements_out_places_the_file():
+    with statements_site("a" * 40), tempfile.TemporaryDirectory() as tmp:
+        target = pathlib.Path(tmp) / "current.json.gz"
+        rc, out, err = run("audit", "statements", "--out", str(target))
+        assert rc == 0 and out.splitlines()[2] == f"path: {target}", (rc, out, err)
+        assert target.read_bytes() == statements_bundle("a" * 40)
+        assert run("audit", "statements", "--out", str(target))[0] == 0
+
+
+def test_statements_during_a_redeploy_exit_76():
+    with statements_site("a" * 40, raw=statements_bundle("b" * 40)):
+        rc, out, err = run("audit", "statements")
+        assert rc == cli.EX_DOCS_GENERATION_CHANGED and not out, (rc, out, err)
+        assert err.startswith("audit statements: documentation-generation-changed: statements.json.gz "
+                              "was built from bbbbbbb, not aaaaaaa") and err.count("\n") == 1, err
+
+
+def test_statements_failures_exit_1_with_one_line():
+    with statements_site("a" * 40, raw=b"not gzip"):
+        rc, out, err = run("audit", "statements")
+        assert rc == 1 and not out and err.startswith("audit statements: ") and err.count("\n") == 1, err
+
+
 for name, fn in list(globals().items()):
     if name.startswith("test_") and callable(fn):
         check(name, fn)
