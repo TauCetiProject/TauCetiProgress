@@ -4,7 +4,7 @@ You are auditing one section of the **__AREA__** roadmap of Tau Ceti: section `_
 fingerprint `__FP__` (rule __FP_RULE__) of its text, against the library at Tau Ceti revision
 `__REVISION__`, which pins Mathlib `__MATHLIB__`.
 
-You are asked two things, and your answer decides them separately:
+__QUEUED__You are asked two things, and your answer decides them separately:
 
 1. **For each piece of evidence below: does it support completion of the whole section?** Evidence
    is a credit (someone's record that named pull requests, declarations or Mathlib material already

@@ -421,6 +421,8 @@ the caller gives the prompt to one and hands its reply to `check` and `apply`.
 ```
 audit plan   --section KEY --material FILE [--evidence KIND:REF ...] [--evidence-file FILE]
              --code-dir DIR [--ref REF] [--source FILE] --out PLAN
+audit plan   --queue FILE [--entry N | --key KEY] --material FILE [--evidence-file FILE]
+             --code-dir DIR [--ref REF] [--source FILE] --out PLAN
 audit facts  --plan PLAN --code-dir DIR --out FACTS
 audit prompt --plan PLAN --facts FACTS                   (prints the prompt)
 audit check  --plan PLAN --facts FACTS --answer FILE     (exit 1 and a FAIL: line on a finding)
@@ -458,6 +460,25 @@ A credit needs its record, the JSON of its commit on the credit chain, and must 
 section and fingerprint audited, which is what the gate accepts. A marker's `body`, when given, must
 carry a `tauceti-target:v1` marker for the section; its `fp`, if any, says whether it was written
 against the text audited, which the prompt reports and nothing requires.
+
+A credit given as `credit:<record id>` alone is refused: `plan` reads the network only for the
+documentation, so a credit's record comes from the evidence file. A marker given alone is planned
+without an author or body, so its marker is not checked and its record is not independent.
+
+**From an audit queue.** `--queue FILE` takes one entry of a `tauceti-audit-queue/v1` file, as
+the worker writes it (`{"key", "fp", "fp_rule", "reason", "evidence": [{"kind", "ref"}],
+"last_assessed"?}`): the entry at position `--entry N` (from 0), the one for `--key KEY`, or the
+first. Every entry's shape is checked, and a key listed twice is refused. The chosen entry then
+stands for `--section` with one `--evidence` per piece it lists, and `plan` refuses it when it lists
+more than 20 pieces (one record's limit) or when its `fp` and `fp_rule` are not the material's
+`fp_shown` and `fp_rule`: the queue was made for another text of the section and should be
+rebuilt. `--evidence` cannot be added to an entry's evidence. Since credits need their records,
+`--queue` takes `--evidence-file` as well, which must then list exactly the entry's evidence, no
+piece missing and none added. The entry's `reason` is kept in the plan as `queue_reason` and shown
+in the prompt as one line saying why the section was queued; `check` and `apply` do not read it.
+A `conflicting-assessments` entry can name a credit recorded at an earlier fingerprint of the
+section that editorial changes carry to the current one; `plan` refuses it, naming the credit and
+its fingerprint, since the record cites credits at its own fingerprint only.
 
 The fingerprint has two forms. Lists, credits (their `fp` and the `<fp>` of their ref) and target
 markers carry `fp_shown`, the first 12 digits, and so does the assessment record's `fp`, because

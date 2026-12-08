@@ -272,14 +272,29 @@ def cmd_audit_plan(args):
 
     material = audit.load_json(args.material, "material file")
     source = audit.load_json(args.source, "source binding") if args.source else None
-    evidence = audit.read_evidence(args.evidence, args.evidence_file,
-                                   audit.read_material(material, args.section))
+    key, queue_reason = args.section, None
+    if args.queue is None:
+        if args.entry is not None or args.key is not None:
+            raise audit.AuditError("--entry and --key choose an entry of --queue")
+        evidence = audit.read_evidence(args.evidence, args.evidence_file, audit.read_material(material, key))
+    else:
+        if args.evidence:
+            raise audit.AuditError("--queue takes the evidence from its entry; --evidence cannot be added")
+        if args.entry is not None and args.key is not None:
+            raise audit.AuditError("--entry and --key are alternatives")
+        entry = audit.read_queue_entry(audit.load_json(args.queue, "queue file"), args.entry, args.key)
+        key, queue_reason = entry["key"], entry["reason"]
+        checked = audit.read_material(material, key)
+        audit.check_queue_entry(entry, checked)
+        evidence = audit.read_evidence([f"{k}:{r}" for k, r in entry["refs"]], args.evidence_file, checked,
+                                       exactly=entry["refs"] if args.evidence_file is not None else None)
     try:
         docs = docs_mod.discover()
         statements = statements_mod.discover()
-        result = audit.build_plan(key=args.section, material=material, evidence=evidence,
+        result = audit.build_plan(key=key, material=material, evidence=evidence,
                                   code_dir=args.code_dir, ref=args.ref, source=source, docs=docs,
-                                  statements=statements, material_sha256=audit.file_sha256(args.material))
+                                  statements=statements, material_sha256=audit.file_sha256(args.material),
+                                  queue_reason=queue_reason)
     except DocsGenerationChanged as exc:
         return _generation_changed("audit plan", exc)
     # Hash-named siblings, as `plan --out` keeps: the files the plan pins outlive the live site.
@@ -384,7 +399,12 @@ def _audit_parser(sub):
     au.set_defaults(fn=cmd_audit)
 
     p = steps.add_parser("plan", help="the section, the evidence and the documentation pin")
-    p.add_argument("--section", required=True, help="the section key, as in Area.1.1")
+    which = p.add_mutually_exclusive_group(required=True)
+    which.add_argument("--section", help="the section key, as in Area.1.1")
+    which.add_argument("--queue", help="a tauceti-audit-queue/v1 file: plan one of its entries")
+    p.add_argument("--entry", type=int, default=None, metavar="N",
+                   help="with --queue, the entry at position N, counting from 0 (default 0)")
+    p.add_argument("--key", default=None, help="with --queue, the entry for this section key")
     p.add_argument("--material", required=True, help="the section's tauceti-section-material/v1 file")
     p.add_argument("--evidence", action="append", default=[], metavar="KIND:REF",
                    help="credit:<record id> or marker:<pull request number> (repeatable)")

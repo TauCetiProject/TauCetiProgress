@@ -218,10 +218,13 @@ def _credit_item(ref, record, material):
     # Credits carry the shown form, which the gate compares exactly with the record's `fp`.
     pair = (record.get("focus"), record.get("id"), record.get("fp_rule"), record.get("fp"))
     want = (roadmap_of(material)[0], material["key"], material["fp_rule"], material["fp_shown"])
+    if pair[:2] != want[:2]:
+        _fail(f"evidence credit:{ref} is a credit for {pair[0]}/{pair[1]}, not the section audited "
+              f"({want[0]}/{want[1]}); an assessment can cite only a credit of its own section")
     if pair != want:
-        _fail(f"credit {ref[:12]} is for {pair[0]}/{pair[1]} at fp {pair[2]}:{pair[3]}, not the section "
-              f"and fingerprint audited ({want[0]}/{want[1]} at fp {want[2]}:{want[3]}); an assessment "
-              "can cite only a credit of its own section and fingerprint")
+        _fail(f"evidence credit:{ref} was recorded at fp {pair[2]}:{pair[3]} of {want[0]}/{want[1]}, not "
+              f"at the fingerprint audited ({want[2]}:{want[3]}); an assessment can cite only a credit "
+              "at that fingerprint, which the gate compares exactly")
     evidence = record.get("evidence")
     if not isinstance(evidence, dict):
         _fail(f"credit {ref[:12]} has no evidence")
@@ -266,9 +269,10 @@ def _marker_item(ref, detail, material):
             "body": body, "markers": markers}
 
 
-def read_evidence(cli_refs, evidence_file, material):
+def read_evidence(cli_refs, evidence_file, material, exactly=None):
     """The evidence under review: refs from the command line and entries from a
-    `tauceti-audit-evidence/v1` file, merged by kind and ref. A credit needs its record."""
+    `tauceti-audit-evidence/v1` file, merged by kind and ref. A credit needs its record. With
+    `exactly` (a set of `(kind, ref)`), the file must list those pieces and no others."""
     entries = {}
     if evidence_file is not None:
         data = load_json(evidence_file, "evidence file")
@@ -283,6 +287,11 @@ def read_evidence(cli_refs, evidence_file, material):
             if key in entries:
                 _fail(f"evidence {ref['kind']}:{ref['ref']} is listed twice")
             entries[key] = item
+        if exactly is not None and set(entries) != set(exactly):
+            missing = ", ".join(f"{k}:{r}" for k, r in sorted(set(exactly) - set(entries)))
+            extra = ", ".join(f"{k}:{r}" for k, r in sorted(set(entries) - set(exactly)))
+            _fail("the evidence file must cover exactly the queue entry's evidence"
+                  + (f"; it lacks {missing}" if missing else "") + (f"; it adds {extra}" if extra else ""))
     for text in cli_refs or ():
         ref = parse_evidence_arg(text)
         entries.setdefault((ref["kind"], ref["ref"]), {})
@@ -300,6 +309,72 @@ def read_evidence(cli_refs, evidence_file, material):
     return out
 
 
+QUEUE_SCHEMA = "tauceti-audit-queue/v1"
+_QUEUE_KEYS = {"key", "fp", "fp_rule", "reason", "evidence"}
+_REASON_RE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
+
+
+def _queue_entry_shape(i, entry):
+    where = f"queue entry {i}"
+    if not isinstance(entry, dict) or not _QUEUE_KEYS <= set(entry) <= _QUEUE_KEYS | {"last_assessed"}:
+        _fail(f"{where} must be {{key, fp, fp_rule, reason, evidence}} and optionally last_assessed")
+    if not isinstance(entry["key"], str) or not entry["key"]:
+        _fail(f"{where}: key must be a section key")
+    if not _sha(entry["fp"], FP_SHOWN):
+        _fail(f"{where} ({entry['key']}): fp must be the shown fingerprint, {FP_SHOWN} hex digits")
+    if type(entry["fp_rule"]) is not int:
+        _fail(f"{where} ({entry['key']}): fp_rule must be an integer")
+    if not isinstance(entry["reason"], str) or not _REASON_RE.fullmatch(entry["reason"]):
+        _fail(f"{where} ({entry['key']}): reason must be a lower-case hyphenated word, got {entry['reason']!r}")
+    if not isinstance(entry["evidence"], list) or not all(
+            isinstance(e, dict) and set(e) == {"kind", "ref"} and isinstance(e["ref"], str)
+            for e in entry["evidence"]):
+        _fail(f"{where} ({entry['key']}): evidence must be a list of {{kind, ref}} with ref as text")
+    last = entry.get("last_assessed")
+    if "last_assessed" in entry and not (isinstance(last, dict) and set(last) == {"revision", "id"}
+                                         and _sha(last["revision"], 40) and _sha(last["id"], 64)):
+        _fail(f"{where} ({entry['key']}): last_assessed must be {{revision, id}}, a commit and a record id")
+
+
+def read_queue_entry(data, index=None, key=None):
+    """One entry of a `tauceti-audit-queue/v1` file, by position (from 0) or by section key; the
+    first when neither is given. Every entry's shape is checked."""
+    if not isinstance(data, dict) or data.get("schema") != QUEUE_SCHEMA or not isinstance(data.get("entries"), list):
+        _fail(f"the queue file is not {QUEUE_SCHEMA} with an entries list")
+    entries = data["entries"]
+    seen = set()
+    for i, entry in enumerate(entries):
+        _queue_entry_shape(i, entry)
+        if entry["key"] in seen:
+            _fail(f"the queue lists {entry['key']} twice")
+        seen.add(entry["key"])
+    if key is not None:
+        entry = next((e for e in entries if e["key"] == key), None)
+        if entry is None:
+            _fail(f"the queue has no entry for {key}")
+    else:
+        index = 0 if index is None else index
+        if not 0 <= index < len(entries):
+            _fail(f"the queue has {len(entries)} entries; there is no entry {index}")
+        entry = entries[index]
+    if len(entry["evidence"]) > assessments.MAX_EVIDENCE:
+        _fail(f"the queue entry for {entry['key']} lists {len(entry['evidence'])} pieces of evidence; one "
+              f"assessment lists at most {assessments.MAX_EVIDENCE}")
+    refs = [parse_evidence_arg(f"{e['kind']}:{e['ref']}") for e in entry["evidence"]]
+    pairs = [(r["kind"], r["ref"]) for r in refs]
+    if len(set(pairs)) != len(pairs):
+        _fail(f"the queue entry for {entry['key']} lists a piece of evidence twice")
+    return {**entry, "refs": pairs}
+
+
+def check_queue_entry(entry, material):
+    """Refuses an entry made for another text of the section than the material's."""
+    if (entry["fp_rule"], entry["fp"]) != (material["fp_rule"], material["fp_shown"]):
+        _fail(f"the queue entry for {entry['key']} is at fp {entry['fp_rule']}:{entry['fp']}, but the "
+              f"material is at fp {material['fp_rule']}:{material['fp_shown']}; the queue is stale for "
+              "this section, rebuild it")
+
+
 def mathlib_at(code_dir, revision):
     """The Mathlib commit `lake-manifest.json` pins at `revision`, or None."""
     try:
@@ -314,9 +389,10 @@ def mathlib_at(code_dir, revision):
 
 
 def build_plan(*, key, material, evidence, code_dir, ref=window.CODE_REF, docs=None, statements=None,
-               source=None, material_sha256=None):
+               source=None, material_sha256=None, queue_reason=None):
     """The audit plan for `key`. `docs` and `statements` are the live readers (discovered when not
-    given); R is the commit both describe, which must be in `code_dir` and reachable from `ref`."""
+    given); R is the commit both describe, which must be in `code_dir` and reachable from `ref`.
+    `queue_reason` is the reason an audit queue entry gave for the section, kept for the prompt."""
     material = read_material(material, key)
     docs = docs if docs is not None else docs_mod.discover()
     statements = statements if statements is not None else statements_mod.discover()
@@ -362,6 +438,8 @@ def build_plan(*, key, material, evidence, code_dir, ref=window.CODE_REF, docs=N
     }
     if source is not None:
         plan["source"] = source
+    if queue_reason is not None:
+        plan["queue_reason"] = queue_reason
     return plan
 
 
@@ -734,7 +812,10 @@ def render_prompt(plan, facts, template):
                 + fenced("ROADMAP TEXT", sigs) + f"\n\n{scope}\n")
     template_lines = ",\n".join(
         f'    {{"kind": "{e["kind"]}", "ref": "{e["ref"]}", "supports": true}}' for e in plan["evidence"])
+    queued = plan.get("queue_reason")
     values = {
+        "__QUEUED__": (f"The section was queued for audit with the reason `{sanitize(queued)}`.\n\n"
+                       if queued else ""),
         "__AREA__": plan["section"]["focus"],
         "__KEY__": plan["key"],
         "__FP__": plan["fp_shown"],

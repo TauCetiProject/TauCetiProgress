@@ -333,7 +333,7 @@ def test_a_credit_must_carry_the_shown_fingerprint():
         w = World(tmp)
         evidence_file(w.evidence, credit=credit_record(fp=FP_FULL))
         rc, out, err = w.make_plan()
-        assert rc == 1 and "not the section and fingerprint audited" in err, err
+        assert rc == 1 and f"evidence credit:{CREDIT} was recorded at fp 1:{FP_FULL}" in err, err
 
 
 def test_a_marker_for_another_text_is_kept_and_labelled():
@@ -361,7 +361,8 @@ def test_plan_refusals():
     with tempfile.TemporaryDirectory() as tmp:
         w = World(tmp)
         cases = [
-            (lambda: evidence_file(w.evidence, credit=credit_record(fp="0" * 12)), "not the section"),
+            (lambda: evidence_file(w.evidence, credit=credit_record(fp="0" * 12)), "not at the fingerprint audited"),
+            (lambda: evidence_file(w.evidence, credit=credit_record(id="PowerSeries.1.2")), "not the section audited"),
             (lambda: evidence_file(w.evidence, credit=credit_record(kind="withdrawal")), "credit"),
             (lambda: w.evidence.write_text(json.dumps({"schema": audit.EVIDENCE_SCHEMA, "evidence": [
                 {"kind": "marker", "ref": "102", "body": "no marker here"}]})), "carries no target marker"),
@@ -416,6 +417,135 @@ def test_plan_retries_when_the_two_files_describe_different_builds():
         w.statements_raw = statements_bundle("e" * 40)
         rc, out, err = w.make_plan()
         assert rc == cli.EX_DOCS_GENERATION_CHANGED and "documentation-generation-changed" in err, (rc, err)
+
+
+# --- plan from an audit queue --------------------------------------------------------------------
+
+QUEUE_EVIDENCE = [{"kind": "credit", "ref": CREDIT}, {"kind": "marker", "ref": "102"}]
+
+
+def queue_entry(**over):
+    entry = {"key": KEY, "fp": FP, "fp_rule": 1, "reason": "unreviewed-marker",
+             "evidence": [dict(e) for e in QUEUE_EVIDENCE],
+             "last_assessed": {"revision": "a" * 40, "id": "b" * 64}}
+    entry.update(over)
+    return entry
+
+
+def write_queue(w, *entries, schema="tauceti-audit-queue/v1"):
+    path = w.tmp / "queue.json"
+    path.write_text(json.dumps({"schema": schema, "entries": list(entries)}))
+    return path
+
+
+def plan_from_queue(w, queue, *extra, evidence_file=True):
+    a, b = w.discovery()
+    with a, b:
+        args = ["audit", "plan", "--queue", str(queue), "--material", str(w.material),
+                "--code-dir", w.code, "--ref", "main", "--out", str(w.plan), *extra]
+        if evidence_file:
+            args += ["--evidence-file", str(w.evidence)]
+        return run(*args)
+
+
+def test_plan_from_a_queue_entry_matches_the_section_form():
+    with tempfile.TemporaryDirectory() as tmp:
+        w = World(tmp)
+        assert w.make_plan()[0] == 0
+        by_section = w.load("plan")
+        queue = write_queue(w, queue_entry(key="PowerSeries.2.1", fp="1" * 12), queue_entry())
+        rc, out, err = plan_from_queue(w, queue, "--key", KEY)
+        assert rc == 0, (out, err)
+        plan = w.load("plan")
+        assert plan.pop("queue_reason") == "unreviewed-marker"
+        assert plan == by_section
+        rc, out, err = plan_from_queue(w, queue, "--entry", "1")
+        assert rc == 0 and w.load("plan")["queue_reason"] == "unreviewed-marker", err
+        assert w.make_facts()[0] == 0
+        prompt = render(w)
+        assert "The section was queued for audit with the reason `unreviewed-marker`.\n\nYou are asked" in prompt
+        rc, out, err = run("audit", "check", "--plan", str(w.plan), "--facts", str(w.facts),
+                           "--answer", str(w.answer(answer_obj())))
+        assert rc == 0, (out, err)
+    with tempfile.TemporaryDirectory() as tmp:
+        assert "queued for audit" not in render(World(tmp).ready())
+
+
+def test_plan_from_a_queue_takes_the_first_entry_and_markers_need_no_file():
+    with tempfile.TemporaryDirectory() as tmp:
+        w = World(tmp)
+        queue = write_queue(w, queue_entry(evidence=[{"kind": "marker", "ref": "102"}], reason="new-material"))
+        rc, out, err = plan_from_queue(w, queue, evidence_file=False)
+        assert rc == 0, (out, err)
+        plan = w.load("plan")
+        (marker,) = plan["evidence"]
+        assert plan["queue_reason"] == "new-material" and marker["ref"] == "102" and marker["body"] is None
+
+
+def test_plan_from_a_queue_refusals():
+    with tempfile.TemporaryDirectory() as tmp:
+        w = World(tmp)
+        good = queue_entry()
+        many = [{"kind": "marker", "ref": str(200 + i)} for i in range(21)]
+        cases = [
+            (lambda: write_queue(w, good, schema="tauceti-audit-queue/v2"), (), "is not tauceti-audit-queue/v1"),
+            (lambda: write_queue(w, dict(good, extra=1)), (), "queue entry 0 must be"),
+            (lambda: write_queue(w, {k: v for k, v in good.items() if k != "reason"}), (), "queue entry 0 must be"),
+            (lambda: write_queue(w, queue_entry(fp=FP_FULL)), (), "fp must be the shown fingerprint"),
+            (lambda: write_queue(w, queue_entry(fp_rule="1")), (), "fp_rule must be an integer"),
+            (lambda: write_queue(w, queue_entry(reason="Due\nnow")), (), "reason must be"),
+            (lambda: write_queue(w, queue_entry(evidence=[{"kind": "marker", "ref": 102}])), (), "ref as text"),
+            (lambda: write_queue(w, queue_entry(last_assessed={"revision": "x"})), (), "last_assessed must be"),
+            (lambda: write_queue(w, good, good), (), f"the queue lists {KEY} twice"),
+            (lambda: write_queue(w, good), ("--key", "PowerSeries.9.9"), "no entry for PowerSeries.9.9"),
+            (lambda: write_queue(w, good), ("--entry", "1"), "there is no entry 1"),
+            (lambda: write_queue(w, good), ("--entry", "0", "--key", KEY), "alternatives"),
+            (lambda: write_queue(w, good), ("--evidence", "marker:102"), "--evidence cannot be added"),
+            (lambda: write_queue(w, queue_entry(evidence=QUEUE_EVIDENCE + QUEUE_EVIDENCE[1:])), (),
+             "lists a piece of evidence twice"),
+            (lambda: write_queue(w, queue_entry(evidence=[{"kind": "pull", "ref": "3"}])), (), "credit:<record id>"),
+            (lambda: write_queue(w, queue_entry(evidence=many, reason="conflicting-assessments")), (),
+             f"lists 21 pieces of evidence; one assessment lists at most 20"),
+            (lambda: write_queue(w, queue_entry(fp="0" * 12)), (),
+             f"is at fp 1:{'0' * 12}, but the material is at fp 1:{FP}; the queue is stale"),
+            (lambda: write_queue(w, queue_entry(fp_rule=2)), (), "the queue is stale for this section, rebuild it"),
+            (lambda: write_queue(w, queue_entry(evidence=QUEUE_EVIDENCE[:1])), (),
+             "must cover exactly the queue entry's evidence; it adds marker:102"),
+            (lambda: write_queue(w, queue_entry(evidence=QUEUE_EVIDENCE + [{"kind": "marker", "ref": "7"}])), (),
+             "it lacks marker:7"),
+        ]
+        for queue, extra, needle in cases:
+            rc, out, err = plan_from_queue(w, queue(), *extra)
+            assert rc == 1 and needle in err and len(err.strip().splitlines()) == 1, (needle, rc, out, err)
+            assert not w.plan.exists()
+        rc, out, err = plan_from_queue(w, write_queue(w, good), evidence_file=False)
+        assert rc == 1 and f"credit {CREDIT[:12]} needs its record in the evidence file" in err, err
+        rc, out, err = w.make_plan("--entry", "0")
+        assert rc == 1 and "choose an entry of --queue" in err, err
+        usage = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(usage):
+                cli.main(["audit", "plan", "--section", KEY, "--queue", str(write_queue(w, good)),
+                          "--material", str(w.material), "--code-dir", w.code, "--out", str(w.plan)])
+        except SystemExit as exc:
+            assert exc.code == 2, exc.code
+        else:
+            raise AssertionError("--section and --queue together were accepted")
+        assert "not allowed with argument" in usage.getvalue(), usage.getvalue()
+
+
+def test_a_disputed_credit_at_an_earlier_text_is_refused_by_name():
+    """A `conflicting-assessments` entry may name a credit recorded at an earlier fingerprint of
+    the section; `plan` cites only credits at the material's fingerprint and says which one is not."""
+    with tempfile.TemporaryDirectory() as tmp:
+        w = World(tmp)
+        earlier = "e" * 12
+        evidence_file(w.evidence, credit=credit_record(fp=earlier))
+        queue = write_queue(w, queue_entry(reason="conflicting-assessments"))
+        rc, out, err = plan_from_queue(w, queue)
+        assert rc == 1 and len(err.strip().splitlines()) == 1, err
+        assert (f"evidence credit:{CREDIT} was recorded at fp 1:{earlier} of {AREA}/{KEY}, not at the "
+                f"fingerprint audited (1:{FP})") in err, err
 
 
 # --- facts ---------------------------------------------------------------------------------------
