@@ -441,7 +441,9 @@ checks it before using it: `fp` must be the SHA-256 of the pieces the roadmap re
 `goals/README.md` lists (rule, opening, layer, text, each signature), recomputed from the file
 itself; `fp_shown` its first 12 digits; each `parts` entry the hash of its piece; and
 `roadmap_commit` a commit, not null. `section.focus` is the roadmap's area, `Completed/<Area>` for
-an archived one, and must agree with `roadmap.path` and `roadmap.archived`. It then reads the
+an archived one, and must agree with `roadmap.archived`; `roadmap.path` is the roadmap's own
+directory, `TauCetiRoadmap/<Area>` (or `Completed/<Area>`) or one nested under it, as
+`TauCetiRoadmap/OperatorTheory/OperatorIdeals` is under `OperatorTheory`. It then reads the
 evidence under review and fetches `facts.json.gz` from the docs base, as `plan` does for reports,
 and takes `statements.json.gz` from the shared cache described below, downloading it only for a
 build not yet cached. Both must describe one commit, R; when they do not, the site is redeploying
@@ -563,8 +565,9 @@ answer resting on `unchecked` Mathlib declarations alone is refused, and the pro
 establish no missing requirement, which `incomplete` is reserved for.
 `rejects` and `incomplete` give every piece `false`; `not-assessed` gives every piece `null`.
 
-**`apply`** checks the answer again, appends the record to `ASSESSMENTS.md` in the roadmap's
-directory (`TauCetiRoadmap/<Area>`, or `Completed/<Area>` for an archived roadmap) in the roadmap
+**`apply`** checks the answer again, appends the record to `ASSESSMENTS.md` in the area's
+directory (`TauCetiRoadmap/<Area>`, or `Completed/<Area>` for an archived roadmap, also for a
+roadmap nested under it) in the roadmap
 checkout (which must hold `roadmap_commit` at `HEAD`) through `progress/assessments.py`, and prints
 the branch `assess/<R7>/<Area>` and the one path changed. Creating the branch, pushing and opening
 the pull request are the caller's. A `confirms` answer that judged some evidence insufficient also

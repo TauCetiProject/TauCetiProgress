@@ -96,19 +96,24 @@ def material_fingerprint(material):
 
 
 def roadmap_of(material):
-    """`(area, archived, path)`: the roadmap's directory name, whether it is archived, and its
-    directory in the roadmap repository. `section.focus` is `Completed/<Area>` for an archived one."""
+    """`(area, archived, area_path)`: the area's directory name, whether the roadmap is archived, and
+    the area's directory in the roadmap repository, which holds the area's `ASSESSMENTS.md`.
+    `section.focus` is the area, `Completed/<Area>` for an archived roadmap; `roadmap.path` is the
+    roadmap's own directory, the area's or one nested under it."""
     from .plan import AREAS_DIR, COMPLETED_DIR
 
     focus, roadmap = material["section"]["focus"], material["roadmap"]
     archived = focus.startswith(COMPLETED_DIR + "/")
     area = focus[len(COMPLETED_DIR) + 1:] if archived else focus
-    path = f"{COMPLETED_DIR if archived else AREAS_DIR}/{area}"
+    area_path = f"{COMPLETED_DIR if archived else AREAS_DIR}/{area}"
     if not re.fullmatch(r"[A-Za-z0-9]+", area):
         _fail(f"the material's section focus {focus!r} names no roadmap directory")
-    if roadmap.get("archived") is not archived or roadmap.get("path") != path:
+    path = roadmap.get("path")
+    inside = isinstance(path, str) and (path == area_path or (
+        path.startswith(area_path + "/") and all(p not in ("", ".", "..") for p in path.split("/"))))
+    if roadmap.get("archived") is not archived or not inside:
         _fail(f"the material's roadmap {roadmap!r} disagrees with its section focus {focus!r}")
-    return area, archived, path
+    return area, archived, area_path
 
 
 def read_material(data, key):
@@ -416,14 +421,15 @@ def build_plan(*, key, material, evidence, code_dir, ref=window.CODE_REF, docs=N
             history_options_from_record(source)
         except (ValueError, TypeError) as exc:
             _fail(f"invalid source binding: {exc}")
-    area, archived, roadmap_path = roadmap_of(material)
+    area, archived, area_path = roadmap_of(material)
     plan = {
         "schema": PLAN_SCHEMA,
         "key": key,
         "section": dict(material["section"]),
         "area": area,
         "archived": archived,
-        "roadmap_path": roadmap_path,
+        "area_path": area_path,
+        "roadmap_path": material["roadmap"]["path"],
         "fp": material["fp"],
         "fp_shown": material["fp_shown"],
         "fp_rule": material["fp_rule"],
@@ -447,7 +453,7 @@ def build_plan(*, key, material, evidence, code_dir, ref=window.CODE_REF, docs=N
 def read_plan(data):
     if not isinstance(data, dict) or data.get("schema") != PLAN_SCHEMA:
         _fail(f"the plan is not {PLAN_SCHEMA}")
-    for k in ("key", "section", "area", "archived", "roadmap_path", "fp", "fp_shown", "fp_rule", "roadmap_commit", "material", "evidence", "revision",
+    for k in ("key", "section", "area", "archived", "area_path", "roadmap_path", "fp", "fp_shown", "fp_rule", "roadmap_commit", "material", "evidence", "revision",
               "mathlib", "documentation", "statements"):
         if k not in data:
             _fail(f"the plan has no {k}; make it again")
@@ -1021,9 +1027,10 @@ def now():
 def write_records(plan, entries, roadmap_dir):
     """Append `entries` to the area's `ASSESSMENTS.md` in `roadmap_dir`. Returns the path written,
     relative to `roadmap_dir`."""
-    area, rel = plan["area"], plan["roadmap_path"]
-    if not (pathlib.Path(roadmap_dir) / rel / "README.md").is_file():
-        _fail(f"{rel} is not a roadmap in {roadmap_dir} (no README.md)")
+    area, rel = plan["area"], plan["area_path"]
+    for d in (rel, plan["roadmap_path"]):
+        if not (pathlib.Path(roadmap_dir) / d / "README.md").is_file():
+            _fail(f"{d} is not a roadmap in {roadmap_dir} (no README.md)")
     if not window.has_commit(roadmap_dir, plan["roadmap_commit"]) \
             or not window.is_ancestor(roadmap_dir, plan["roadmap_commit"], "HEAD"):
         _fail(f"roadmap commit {plan['roadmap_commit'][:7]} is not in the checkout's history at HEAD")
