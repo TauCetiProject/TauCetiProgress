@@ -541,8 +541,13 @@ from the statements file (module, kind, binders, type, `sorried`, `statement_sha
 `present`, or `missing` when the file does not have it; missing declarations are listed, never
 dropped. Mathlib declarations are `unchecked`: the statements file covers TauCeti only. The facts
 (`tauceti-audit-facts/v1`) keep at most 200 declarations, those a credit names first, and statements
-of at most 2,000 characters, and count what was cut; they name the plan by its SHA-256, and the
-later steps refuse facts made from another plan. The cost is one first-parent walk of R, and one
+of at most 2,000 characters of binders and type together, and count what was cut; they name the plan
+by its SHA-256, and the later steps refuse facts made from another plan. Over the budget, whole
+binders are kept from the front within all but the last quarter of it (less when the type is
+shorter), the first that does not fit is cut at an ellipsis and the rest are omitted and counted,
+and the type gets the remainder, cut at an ellipsis if it is longer. `statement_cut` is the number of
+characters omitted, the prompt flags each cut declaration in its heading, and `statement_sha256`
+stays that of the whole statement. The cost is one first-parent walk of R, and one
 `facts.collect` and one `git diff` per pull request.
 
 **`prompt`** prints the section's text and inherited context, the evidence, and the declarations

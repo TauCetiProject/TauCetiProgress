@@ -466,18 +466,47 @@ def evidence_key(item):
     return f"{item['kind']}:{item['ref']}"
 
 
+_CUT_MARK = " …"
+
+
 def _statement_view(info):
-    """A declaration's statement for the facts, with the text capped and the cut recorded."""
+    """A declaration's statement for the facts, its binders and type together within
+    `MAX_STATEMENT_CHARS`, ellipses included. Over the budget, whole binders are kept from the front
+    within all of it but the last quarter (less if the type is shorter), the first binder that does
+    not fit is cut with an ellipsis and the rest are omitted and counted; the type gets what is left.
+    `statement_cut` counts the characters omitted; `statement_sha256` stays that of the whole statement."""
     args = [dict(a) for a in info["args"]]
     type_text = info["type"]
     size = sum(len(a["binder"]) for a in args) + len(type_text)
-    cut = max(0, size - MAX_STATEMENT_CHARS)
-    if cut:
-        room = max(0, MAX_STATEMENT_CHARS - sum(len(a["binder"]) for a in args))
-        type_text = type_text[:room] + " …"
-    return {"module": info["module"], "kind": info["kind"], "args": args, "type": type_text,
-            "sorried": info["sorried"], "statement_sha256": info["statement_sha256"],
-            "statement_cut": cut}
+    view = {"module": info["module"], "kind": info["kind"], "args": args, "type": type_text,
+            "sorried": info["sorried"], "statement_sha256": info["statement_sha256"], "statement_cut": 0}
+    if size <= MAX_STATEMENT_CHARS:
+        return view
+    binder_room = MAX_STATEMENT_CHARS - min(len(type_text), MAX_STATEMENT_CHARS // 4)
+    shown, used, kept = [], 0, 0
+    for a in args:
+        binder = a["binder"]
+        if used + len(binder) <= binder_room:
+            shown.append(a)
+            used += len(binder)
+            kept += len(binder)
+            continue
+        room = binder_room - used - len(_CUT_MARK)
+        if room > 0:
+            shown.append({**a, "binder": binder[:room] + _CUT_MARK})
+            used += room + len(_CUT_MARK)
+            kept += room
+        view["binders_omitted"] = len(args) - len(shown)
+        break
+    type_room = MAX_STATEMENT_CHARS - used
+    if len(type_text) > type_room:
+        room = max(0, type_room - len(_CUT_MARK))
+        type_text = type_text[:room] + _CUT_MARK
+        kept += room
+    else:
+        kept += len(type_text)
+    view.update(args=shown, type=type_text, statement_cut=size - kept)
+    return view
 
 
 _HEADER_RE = re.compile(
@@ -693,7 +722,8 @@ def _context_text(value):
 
 
 def _statement_text(d):
-    head = " ".join([d["name"]] + [a["binder"] for a in d.get("args") or []])
+    more = [f"… and {d['binders_omitted']} more binders"] if d.get("binders_omitted") else []
+    head = " ".join([d["name"]] + [a["binder"] for a in d.get("args") or []] + more)
     return f"{head} : {d['type']}"
 
 
@@ -704,7 +734,8 @@ def _declaration_lines(facts):
         if d.get("sorried"):
             flags.append("sorried")
         if d.get("statement_cut"):
-            flags.append(f"statement cut by {d['statement_cut']} characters")
+            flags.append(f"statement cut: {d['statement_cut']} characters omitted"
+                         + (f", {d['binders_omitted']} whole binders among them" if d.get("binders_omitted") else ""))
         origin = ", ".join(d["via"])
         lines.append(f"### {d['name']} ({d['in']}; {'; '.join(flags)}; from {', '.join(d['evidence'])} via {origin})")
         if d["status"] == "present":
@@ -797,7 +828,10 @@ def _cuts(facts):
         lines.append(f"- {absent_cut} name(s) removed or renamed since, beyond {facts_mod.MAX_DECLS_PER_PR} "
                      "per pull request, are not listed.")
     if counts["cut_statements"]:
-        lines.append(f"- {counts['cut_statements']} statement(s) are cut at {MAX_STATEMENT_CHARS} characters.")
+        lines.append(f"- {counts['cut_statements']} declaration(s) have their statement cut to "
+                     f"{MAX_STATEMENT_CHARS} characters of binders and type: binders past the budget are "
+                     "cut or omitted, the type may be cut at an ellipsis, and each such declaration says "
+                     "\"statement cut\" in its heading.")
     if not lines:
         return ""
     return "## What was cut\n\nThe material below is incomplete:\n\n" + "\n".join(lines) + "\n"

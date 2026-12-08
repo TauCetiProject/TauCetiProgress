@@ -652,7 +652,63 @@ def test_facts_cap_the_bundle_and_say_what_was_cut():
         alpha = facts["declarations"][0]
         assert alpha["statement_cut"] > 0 and alpha["type"].endswith("…")
         prompt = render(w)
-        assert "2 declaration(s) beyond the first" in prompt and "cut at" in prompt
+        assert "2 declaration(s) beyond the first" in prompt and "statement cut" in prompt
+
+
+def _statement_info(binders, type_text):
+    args = [{"binder": b, "implicit": False} for b in binders]
+    return {"module": "TauCeti.M", "kind": "theorem", "args": args, "type": type_text, "sorried": False,
+            "statement_sha256": statements.statement_sha256(args, type_text)}
+
+
+def _shown(view):
+    return sum(len(a["binder"]) for a in view["args"]) + len(view["type"])
+
+
+def _kept(view):
+    """The characters a view kept from the statement, its ellipses not counted."""
+    return sum(len(a["binder"].removesuffix(audit._CUT_MARK)) for a in view["args"]) \
+        + len(view["type"].removesuffix(audit._CUT_MARK))
+
+
+def test_the_statement_budget_covers_binders_and_type():
+    """Binders and type together fit `MAX_STATEMENT_CHARS`; `statement_cut` is what was omitted, the
+    digest is the whole statement's, and the prompt marks the declaration as cut."""
+    cap = audit.MAX_STATEMENT_CHARS
+    cases = {
+        "one binder over the cap": (["(h : " + "x" * 2500 + ")"], "True"),
+        "binders that exhaust it": ([f"(h{i} : " + "y" * 300 + ")" for i in range(10)], "a = b"),
+        "a long conclusion": (["(n : ℕ)", "(m : ℕ)"], "z" * 2500),
+        "exactly at the cap": (["(n : ℕ)"], "w" * (cap - len("(n : ℕ)"))),
+    }
+    for label, (binders, type_text) in cases.items():
+        info = _statement_info(binders, type_text)
+        size = sum(map(len, binders)) + len(type_text)
+        view = audit._statement_view(info)
+        assert _shown(view) <= cap, (label, _shown(view))
+        assert view["statement_sha256"] == info["statement_sha256"], label
+        assert view["statement_cut"] == size - _kept(view), (label, view["statement_cut"])
+        d = {**view, "name": "TauCeti.t", "in": "TauCeti", "status": "present", "evidence": ["marker:1"],
+             "via": ["pr:1"]}
+        lines = audit._declaration_lines({"declarations": [d]})
+        if label == "exactly at the cap":
+            assert view["statement_cut"] == 0 and view["args"] == info["args"], label
+            assert view["type"] == type_text and "statement cut" not in lines, label
+            continue
+        assert view["statement_cut"] > 0 and "statement cut: " in lines.splitlines()[0], (label, lines)
+    one = audit._statement_view(_statement_info(*cases["one binder over the cap"]))
+    assert one["type"] == "True" and one["args"][0]["binder"].endswith(" …")
+    many = audit._statement_view(_statement_info(*cases["binders that exhaust it"]))
+    assert many["type"] == "a = b" and many["binders_omitted"] > 0
+    assert len(many["args"]) + many["binders_omitted"] == 10
+    lines = audit._declaration_lines({"declarations": [{**many, "name": "TauCeti.t", "in": "TauCeti",
+                                                        "status": "present", "evidence": ["marker:1"],
+                                                        "via": ["pr:1"]}]})
+    assert f"… and {many['binders_omitted']} more binders : a = b" in lines, lines
+    assert f"{many['binders_omitted']} whole binders among them" in lines.splitlines()[0], lines
+    long = audit._statement_view(_statement_info(*cases["a long conclusion"]))
+    assert long["args"] == [{"binder": b, "implicit": False} for b in ("(n : ℕ)", "(m : ℕ)")]
+    assert long["type"].endswith(" …") and _shown(long) == cap and "binders_omitted" not in long
 
 
 GAMMA = """namespace TauCeti
