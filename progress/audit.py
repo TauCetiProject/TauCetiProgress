@@ -890,7 +890,7 @@ def check_answer(plan, facts, text):
     if missing:
         _refuse(f"the answer is missing key(s): {', '.join(missing)}")
     verdict = answer["verdict"]
-    if verdict not in assessments.VERDICTS:
+    if not isinstance(verdict, str) or verdict not in assessments.VERDICTS:
         _refuse(f"verdict must be one of {', '.join(assessments.VERDICTS)}, got {verdict!r}")
 
     planned = {evidence_key(e): e for e in plan["evidence"]}
@@ -901,12 +901,15 @@ def check_answer(plan, facts, text):
     for j in judgments:
         if not isinstance(j, dict) or set(j) != JUDGMENT_KEYS:
             _refuse("each evidence judgment is an object with exactly kind, ref and supports")
+        if not (isinstance(j["kind"], str) and isinstance(j["ref"], str)):
+            _refuse("each evidence judgment gives kind and ref as strings")
         key = f"{j['kind']}:{j['ref']}"
         if key not in planned:
             _refuse(f"the answer judges evidence {key}, which is not under review")
         if key in seen:
             _refuse(f"the answer judges evidence {key} twice")
-        if j["supports"] not in (True, False, None):
+        # `records_for` tests `is True` / `is False`; JSON's 0 and 1 compare equal to them.
+        if not (j["supports"] is None or type(j["supports"]) is bool):
             _refuse(f"supports for {key} must be true, false or null")
         seen[key] = j["supports"]
     unjudged = sorted(set(planned) - set(seen))
