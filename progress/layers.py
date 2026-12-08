@@ -35,10 +35,28 @@ BLOCK_OPEN_RE = re.compile(r"^```coverage[ \t]*$", re.M)
 BLOCK_CLOSE_RE = re.compile(r"^```[ \t]*$", re.M)
 
 
+# A roadmap README may carry section tags: a permanent name for a section or a layer, written as an
+# anchor `<a id="TAG"></a>` glued to the end of its heading, or right after a bold label. A tag is six
+# characters: a digit from 2 to 9, then five of `23456789bcdfghjkmnpqrstvwxz`, at least one of them a
+# letter, so that no number is a tag. The roadmap repository assigns and checks them, and its rule
+# for every other reader is this module's too: a README is hashed and its headings are read with
+# the tags taken out. The consumer strips them the same way.
+_SECTION_TAG_RE = re.compile(
+    r'<a id="[2-9](?=[2-9]{0,4}[bcdfghjkmnpqrstvwxz])[2-9bcdfghjkmnpqrstvwxz]{5}"></a>')
+
+
+def strip_tags(text):
+    """The README without its section tags: the anchors of the tag syntax and nothing else. No line
+    is added or removed, and a README that carries none is returned as it is."""
+    return _SECTION_TAG_RE.sub("", text)
+
+
 def readme_sha(text):
-    """SHA-256 of the README's text: the identity of the specification an assessment was made
-    against. Layer ids alone are not one; requirements change under unchanged headings."""
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    """SHA-256 of the README's text, its section tags taken out (`strip_tags`): the identity of
+    the specification an assessment was made against. Layer ids alone are not one; requirements
+    change under unchanged headings. A section tag is no requirement: giving a README its tags, or
+    moving a tag with its section, leaves the hash as it was."""
+    return hashlib.sha256(strip_tags(text).encode("utf-8")).hexdigest()
 
 
 def layer_id(title):
@@ -51,7 +69,10 @@ def headings(readme):
     """`[{id, title, line}]` for a README's layer headings, in order, 1-based lines, trailing
     parentheticals dropped. Empty when the README names its milestones some other way. A heading
     whose id has already appeared, such as a bare `### Part A` under the worked examples, is a later
-    mention of that layer, not another one."""
+    mention of that layer, not another one. Section tags are taken out first (`strip_tags`), so a
+    tagged heading gives the id and the title of the heading without its tag, on the same line."""
+    readme = strip_tags(readme)
+
     def scan(rx):
         return [(m.group(1), readme.count("\n", 0, m.start()) + 1) for m in rx.finditer(readme)]
 

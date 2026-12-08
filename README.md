@@ -287,7 +287,11 @@ which is what every report written before the header existed looks like.
 **README hash.** `readme_sha` binds an assessment to the specification it was made against: layer
 ids alone do not, since a layer's requirements can change under an unchanged heading. The consumer
 refuses a header whose hash does not match the README it reads and shows those layers as
-unassessed with that reason.
+unassessed with that reason. The hash is of the README with its section tags taken out
+(`layers.strip_tags`): a tag is a permanent name that the roadmap repository gives a section or a
+layer, an anchor `<a id="7k2qxm"></a>` glued to its heading, and it is no requirement, so tagging
+a README, or moving a tag with its section, leaves every assessment bound to it. The layer
+headings are read from the same text, and the consumer strips the tags the same way.
 
 **Umbrella areas.** An area whose directories include sub-roadmaps (RepresentationTheory's twelve)
 is one labelled area with one report, so that report is the only account of its children. A
