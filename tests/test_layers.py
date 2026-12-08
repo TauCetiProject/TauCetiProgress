@@ -102,6 +102,51 @@ def test_readme_sha_is_the_text_hash():
     assert layers.readme_sha("x") == "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
 
 
+def tag(n):
+    """A section tag's anchor: six characters, a digit first, a letter among the rest."""
+    return f'<a id="{2 + n % 8}k2qx{"bcdfghjkm"[n % 9]}"></a>'
+
+
+def tagged(readme):
+    """`readme` with a section tag glued to the end of every heading and after every bold label."""
+    out = []
+    for n, line in enumerate(readme.split("\n")):
+        if line.startswith("#"):
+            line += tag(n)
+        elif line.startswith("- **") and "**" in line[4:]:
+            end = line.index("**", 4) + 2
+            line = line[:end] + tag(n) + line[end:]
+        out.append(line)
+    return "\n".join(out)
+
+
+def test_section_tags_change_neither_the_hash_nor_the_headings():
+    bullets = "# R\n\n- **Layer 0: the widget.** text\n- **Layer 1** more\n"
+    untitled = "# R\n\n## Layer 3\ntext\n### Layer 4: gadgets\n"
+    for readme in (README, bullets, untitled):
+        twin = tagged(readme)
+        assert twin != readme and layers.strip_tags(twin) == readme, readme
+        assert layers.readme_sha(twin) == layers.readme_sha(readme), readme
+        assert layers.headings(twin) == layers.headings(readme), (layers.headings(twin), readme)
+        assert twin.count("\n") == readme.count("\n")
+    assert [h["id"] for h in layers.headings(tagged(untitled))] == ["Layer 3", "Layer 4"]
+    # a README without tags is hashed as before, and returned as it is
+    assert layers.strip_tags(README) is README or layers.strip_tags(README) == README
+
+
+def test_only_the_tag_syntax_is_taken_out():
+    # any other anchor, a number, an upper-case id, a five-character id and a tag with text inside the
+    # anchor are part of the README: they stay, and they change the hash
+    kept = ['<a id="old-heading-slug"></a>', '<a id="442288"></a>', '<a id="7K2QXM"></a>', '<a id="7k2qx"></a>',
+            '<a id="7k2qxm">x</a>', '<a name="7k2qxm"></a>', "<a id='7k2qxm'></a>"]
+    for anchor in kept:
+        text = f"### Layer 1: gadgets{anchor}\n"
+        assert layers.strip_tags(text) == text, anchor
+        assert layers.readme_sha(text) != layers.readme_sha("### Layer 1: gadgets\n"), anchor
+    assert layers.strip_tags('### Layer 1: gadgets<a id="7k2qxm"></a>\n') == "### Layer 1: gadgets\n"
+    assert layers.strip_tags('a<a id="2bcdfg"></a>b<a id="99999z"></a>c') == "abc"
+
+
 # ----- the block --------------------------------------------------------------------------------
 
 
