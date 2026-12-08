@@ -215,16 +215,11 @@ def _pull_number(value):
 def _credit_item(ref, record, material):
     if not isinstance(record, dict) or record.get("schema") != CREDIT_SCHEMA or record.get("kind") != "credit":
         _fail(f"credit {ref[:12]}: its record is not a {CREDIT_SCHEMA} credit")
-    # Credits carry the shown form, which the gate compares exactly with the record's `fp`.
-    pair = (record.get("focus"), record.get("id"), record.get("fp_rule"), record.get("fp"))
-    want = (roadmap_of(material)[0], material["key"], material["fp_rule"], material["fp_shown"])
-    if pair[:2] != want[:2]:
+    pair = (record.get("focus"), record.get("id"))
+    want = (roadmap_of(material)[0], material["key"])
+    if pair != want:
         _fail(f"evidence credit:{ref} is a credit for {pair[0]}/{pair[1]}, not the section audited "
               f"({want[0]}/{want[1]}); an assessment can cite only a credit of its own section")
-    if pair != want:
-        _fail(f"evidence credit:{ref} was recorded at fp {pair[2]}:{pair[3]} of {want[0]}/{want[1]}, not "
-              f"at the fingerprint audited ({want[2]}:{want[3]}); an assessment can cite only a credit "
-              "at that fingerprint, which the gate compares exactly")
     evidence = record.get("evidence")
     if not isinstance(evidence, dict):
         _fail(f"credit {ref[:12]} has no evidence")
@@ -234,7 +229,7 @@ def _credit_item(ref, record, material):
             _fail(f"credit {ref[:12]} names a declaration that is not {{name, in}}: {d!r}")
         declarations.append({"name": d["name"], "in": d["in"]})
     author = record.get("author")
-    return {"kind": "credit", "ref": ref,
+    item = {"kind": "credit", "ref": ref,
             "author": author if isinstance(author, str) and author else None,
             "pulls": sorted({_pull_number(p) for p in evidence.get("pulls") or []}),
             "declarations": declarations,
@@ -242,6 +237,12 @@ def _credit_item(ref, record, material):
             "coverage": evidence.get("coverage") if isinstance(evidence.get("coverage"), str) else None,
             "content_revision": (record.get("content") or {}).get("revision")
             if isinstance(record.get("content"), dict) else None}
+    rule, fp = record.get("fp_rule"), record.get("fp")
+    readable = isinstance(fp, str) and re.fullmatch(r"[0-9a-f]{12,64}", fp) is not None
+    if not (type(rule) is int and rule == material["fp_rule"] and readable and material["fp"].startswith(fp)):
+        # The credit's text, for the prompt; the record keeps the audited text's fingerprint.
+        item["recorded_fp"] = {"fp_rule": rule if type(rule) is int else None, "fp": fp if readable else None}
+    return item
 
 
 def _marker_item(ref, detail, material):
@@ -722,6 +723,12 @@ def _evidence_section(plan, facts):
         if item["kind"] == "credit":
             parts.append(f"### Credit `{item['ref']}` (kind `credit`, ref `{item['ref']}`)")
             parts.append(f"Recorded by: {item['author'] or 'unknown'}.")
+            earlier = item.get("recorded_fp")
+            if earlier:
+                shown = (f"fp {earlier['fp_rule']}:{earlier['fp']}" if earlier["fp_rule"] is not None
+                         and earlier["fp"] else "a fingerprint not recorded in a readable form")
+                parts.append(f"This credit was recorded against an earlier text of this section ({shown}); "
+                             "judge it against the text given here.")
         else:
             parts.append(f"### Pull request #{item['ref']} (kind `marker`, ref `{item['ref']}`)")
             parts.append(f"Opened by: {item['author'] or 'unknown'}.")

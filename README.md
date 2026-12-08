@@ -460,8 +460,13 @@ of a `tauceti-audit-evidence/v1` file:
 ]}
 ```
 
-A credit needs its record, the JSON of its commit on the credit chain, and must be a credit of the
-section and fingerprint audited, which is what the gate accepts. A marker's `body`, when given, must
+A credit needs its record, the JSON of its commit on a credit chain of the section, and must be a
+credit of the section audited, at any fingerprint, which is what the gate accepts. A credit recorded
+at another fingerprint than the material's `fp_shown` (an earlier text of the section, such as a
+credit queued because the text was strengthened) is planned with that fingerprint as
+`recorded_fp`, `{"fp_rule", "fp"}`, and the prompt says beside it, in one line, that it was
+recorded against an earlier text and is to be judged against the text given; `check` and `apply` do
+not read it, and the record's `fp` is the material's. A marker's `body`, when given, must
 carry a `tauceti-target:v1` marker for the section; its `fp`, if any, says whether it was written
 against the text audited, which the prompt reports and nothing requires.
 
@@ -480,16 +485,14 @@ rebuilt. `--evidence` cannot be added to an entry's evidence. Since credits need
 `--queue` takes `--evidence-file` as well, which must then list exactly the entry's evidence, no
 piece missing and none added. The entry's `reason` is kept in the plan as `queue_reason` and shown
 in the prompt as one line saying why the section was queued; `check` and `apply` do not read it.
-A `conflicting-assessments` entry can name a credit recorded at an earlier fingerprint of the
-section that editorial changes carry to the current one; `plan` refuses it, naming the credit and
-its fingerprint, since the record cites credits at its own fingerprint only.
+An entry may name a credit recorded at an earlier fingerprint of the section (a `spec-changed` or
+`conflicting-assessments` entry, say); it is planned as above, with its `recorded_fp`.
 
 The fingerprint has two forms. Lists, credits (their `fp` and the `<fp>` of their ref) and target
-markers carry `fp_shown`, the first 12 digits, and so does the assessment record's `fp`, because
-the gate compares a credit's fingerprint with the record's exactly. The full `fp` is kept in the
-plan, and a marker matches when the full one starts with its `fp`. Records, credits and markers
-name the area without `Completed/`. `author` is the pull request's author and a
-credit's is its record's `author`; an author that is not given is not read, and a record listing
+markers carry `fp_shown`, the first 12 digits, and so does the assessment record's `fp`. The full
+`fp` is kept in the plan, and a marker matches when the full one starts with its `fp`. Records,
+credits and markers name the area without `Completed/`. `author` is the pull request's author and
+a credit's is its record's `author`; an author that is not given is not read, and a record listing
 that evidence has `independent: false`.
 
 **`facts`** expands the evidence to declarations, from the plan's pinned copies and the content

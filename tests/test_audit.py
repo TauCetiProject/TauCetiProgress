@@ -327,13 +327,32 @@ def test_plan_refuses_material_that_does_not_hash_to_its_fingerprint():
             assert not w.plan.exists()
 
 
-def test_a_credit_must_carry_the_shown_fingerprint():
-    """Credits and the record carry the shown form, and the gate compares them exactly."""
+def test_a_credit_in_the_full_fingerprint_form_is_at_the_text_audited():
     with tempfile.TemporaryDirectory() as tmp:
         w = World(tmp)
         evidence_file(w.evidence, credit=credit_record(fp=FP_FULL))
-        rc, out, err = w.make_plan()
-        assert rc == 1 and f"evidence credit:{CREDIT} was recorded at fp 1:{FP_FULL}" in err, err
+        w.ready()
+        credit = w.load("plan")["evidence"][0]
+        assert credit["kind"] == "credit" and "recorded_fp" not in credit, credit
+        assert "earlier text" not in render(w)
+
+
+def test_a_credit_at_another_text_is_planned_with_its_fingerprint():
+    """The section must match; the fingerprint the credit was recorded at is kept for the prompt."""
+    cases = [(credit_record(fp="e" * 12), {"fp_rule": 1, "fp": "e" * 12}),
+             (credit_record(fp_rule=2), {"fp_rule": 2, "fp": FP}),
+             (credit_record(fp="<b>", fp_rule="1"), {"fp_rule": None, "fp": None})]
+    for record, recorded in cases:
+        with tempfile.TemporaryDirectory() as tmp:
+            w = World(tmp)
+            evidence_file(w.evidence, credit=record)
+            w.ready()
+            credit = w.load("plan")["evidence"][0]
+            assert credit["recorded_fp"] == recorded, credit
+            shown = (f"fp {recorded['fp_rule']}:{recorded['fp']}" if recorded["fp"]
+                     else "a fingerprint not recorded in a readable form")
+            assert ("This credit was recorded against an earlier text of this section "
+                    f"({shown}); judge it against the text given here.") in render(w)
 
 
 def test_a_marker_for_another_text_is_kept_and_labelled():
@@ -361,8 +380,11 @@ def test_plan_refusals():
     with tempfile.TemporaryDirectory() as tmp:
         w = World(tmp)
         cases = [
-            (lambda: evidence_file(w.evidence, credit=credit_record(fp="0" * 12)), "not at the fingerprint audited"),
-            (lambda: evidence_file(w.evidence, credit=credit_record(id="PowerSeries.1.2")), "not the section audited"),
+            (lambda: evidence_file(w.evidence, credit=credit_record(id="PowerSeries.1.2")),
+             f"is a credit for {AREA}/PowerSeries.1.2, not the section audited"),
+            (lambda: evidence_file(w.evidence, credit=credit_record(id="PowerSeries.1.2", fp="0" * 12)),
+             "not the section audited"),
+            (lambda: evidence_file(w.evidence, credit=credit_record(focus="Functors")), "not the section audited"),
             (lambda: evidence_file(w.evidence, credit=credit_record(kind="withdrawal")), "credit"),
             (lambda: w.evidence.write_text(json.dumps({"schema": audit.EVIDENCE_SCHEMA, "evidence": [
                 {"kind": "marker", "ref": "102", "body": "no marker here"}]})), "carries no target marker"),
@@ -534,18 +556,26 @@ def test_plan_from_a_queue_refusals():
         assert "not allowed with argument" in usage.getvalue(), usage.getvalue()
 
 
-def test_a_disputed_credit_at_an_earlier_text_is_refused_by_name():
-    """A `conflicting-assessments` entry may name a credit recorded at an earlier fingerprint of
-    the section; `plan` cites only credits at the material's fingerprint and says which one is not."""
-    with tempfile.TemporaryDirectory() as tmp:
-        w = World(tmp)
-        earlier = "e" * 12
-        evidence_file(w.evidence, credit=credit_record(fp=earlier))
-        queue = write_queue(w, queue_entry(reason="conflicting-assessments"))
-        rc, out, err = plan_from_queue(w, queue)
-        assert rc == 1 and len(err.strip().splitlines()) == 1, err
-        assert (f"evidence credit:{CREDIT} was recorded at fp 1:{earlier} of {AREA}/{KEY}, not at the "
-                f"fingerprint audited (1:{FP})") in err, err
+def test_a_queued_credit_at_an_earlier_text_is_planned():
+    """A `spec-changed` or `conflicting-assessments` entry may name a credit recorded at an earlier
+    fingerprint of the section; it is planned with that fingerprint, as from `--section`."""
+    for reason in ("spec-changed", "conflicting-assessments"):
+        with tempfile.TemporaryDirectory() as tmp:
+            w = World(tmp)
+            earlier = "e" * 12
+            evidence_file(w.evidence, credit=credit_record(fp=earlier))
+            assert w.make_plan()[0] == 0
+            by_section = w.load("plan")
+            rc, out, err = plan_from_queue(w, write_queue(w, queue_entry(reason=reason)))
+            assert rc == 0, (out, err)
+            plan = w.load("plan")
+            assert plan.pop("queue_reason") == reason and plan == by_section
+            assert plan["fp"] == FP_FULL and plan["evidence"][0]["recorded_fp"] == {"fp_rule": 1, "fp": earlier}
+            rc, out, err = plan_from_queue(w, write_queue(w, queue_entry(reason=reason)), "--key", KEY)
+            assert rc == 0, (out, err)
+            evidence_file(w.evidence, credit=credit_record(fp=earlier, id="PowerSeries.1.2"))
+            rc, out, err = plan_from_queue(w, write_queue(w, queue_entry(reason=reason)))
+            assert rc == 1 and "not the section audited" in err, err
 
 
 # --- facts ---------------------------------------------------------------------------------------
@@ -789,14 +819,14 @@ def test_check_allows_a_sorried_declaration_outside_confirms():
 
 # --- apply and the gate ----------------------------------------------------------------------------
 
-def gate(w, auditor=AUDITOR):
+def gate(w, auditor=AUDITOR, credit_fp=FP):
     """The real assessment gate over what `apply` wrote, with the facts its collector would read."""
     plan = w.load("plan")
     path = f"{w.parent}/{AREA}/ASSESSMENTS.md"
     new = (pathlib.Path(w.roadmap) / path).read_text()
     credit = credit_record()
     evidence = {
-        f"credit:{CREDIT}": {"on_chain": True, "kind": "credit", "focus": AREA, "id": KEY, "fp": FP,
+        f"credit:{CREDIT}": {"on_chain": True, "kind": "credit", "focus": AREA, "id": KEY, "fp": credit_fp,
                              "fp_rule": 1, "author": credit["author"]},
         "marker:102": {"author": plan["evidence"][1]["author"],
                        "markers": [{"focus": AREA, "id": KEY, "fp": FP, "fp_rule": 1, "partial": False}]},
@@ -847,6 +877,34 @@ def test_every_verdict_lands_through_the_gate():
             assert record["independent"] is False
             result = gate(w)
             assert result["records"] == [record["id"]], result
+
+
+def test_a_credit_at_an_earlier_text_lands_as_a_record_about_the_current_text():
+    """plan, facts, prompt, check and apply with a credit recorded at an earlier fingerprint; the
+    record names the text audited, and the real gate accepts it with the credit at its own chain."""
+    earlier = "e" * 12
+    with tempfile.TemporaryDirectory() as tmp:
+        w = World(tmp)
+        evidence_file(w.evidence, credit=credit_record(fp=earlier), marker=WRITER)
+        queue = write_queue(w, queue_entry(reason="spec-changed"))
+        rc, out, err = plan_from_queue(w, queue)
+        assert rc == 0, (out, err)
+        assert w.make_facts()[0] == 0
+        prompt = render(w)
+        line = (f"This credit was recorded against an earlier text of this section (fp 1:{earlier}); "
+                "judge it against the text given here.")
+        credit_part = prompt.split(f"### Credit `{CREDIT}`", 1)[1].split("### Pull request #102", 1)[0]
+        assert line in credit_part and prompt.count(line) == 1, credit_part
+        answer = answer_obj(verdict="rejects", evidence=judged(False, False))
+        rc, out, err = run("audit", "check", "--plan", str(w.plan), "--facts", str(w.facts),
+                           "--answer", str(w.answer(answer)))
+        assert rc == 0 and out.startswith("ok: rejects"), (out, err)
+        rc, out, err = apply(w, answer)
+        assert rc == 0, (out, err)
+        (record, _), = records(w)
+        assert record["fp"] == FP and record["fp_rule"] == 1 and record["independent"] is True
+        assert {"kind": "credit", "ref": CREDIT} in record["evidence"]
+        assert gate(w, credit_fp=earlier)["records"] == [record["id"]]
 
 
 def test_declarations_carry_their_statement_hash():
