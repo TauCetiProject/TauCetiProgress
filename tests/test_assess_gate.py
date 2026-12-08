@@ -254,11 +254,25 @@ def test_refuses_an_auditor_who_did_not_open_the_pull_request():
 
 def test_refuses_evidence_it_cannot_check():
     refuses(lambda: call(evidence={}), "was not found")
-    refuses(lambda: call(evidence={f"credit:{CREDIT}": credit_fact(on_chain=False)}), "not on the credit chain")
-    refuses(lambda: call(evidence={f"credit:{CREDIT}": credit_fact(fp="0" * 12)}), "not a credit of the section")
+    refuses(lambda: call(evidence={f"credit:{CREDIT}": credit_fact(on_chain=False)}),
+            "not on any credit chain of PowerSeries/PowerSeries.0.1")
+    refuses(lambda: call(evidence={f"credit:{CREDIT}": credit_fact(on_chain=False, fp="0" * 12)}),
+            "not on any credit chain")
     refuses(lambda: call(evidence={f"credit:{CREDIT}": credit_fact(kind="confirmation")}), "not a credit")
     marker = OLD + assessments.render_record(*entry(evidence=[{"kind": "marker", "ref": "4242"}]))
     refuses(lambda: call(new=marker, evidence={"marker:4242": None}), "was not found")
+
+
+def test_credit_evidence_matches_on_section_identity():
+    """A credit recorded at an earlier text of the section backs a record about its current text; a
+    credit of another section does not, even at the record's fingerprint."""
+    for fact in (credit_fact(fp="0123456789ab"), credit_fact(fp="0123456789ab", fp_rule=2),
+                 credit_fact(fp=None, fp_rule=None)):
+        assert call(evidence={f"credit:{CREDIT}": fact})["records"], fact
+    for fact in (credit_fact("PowerSeries.0.2"), credit_fact(focus="Functors"),
+                 credit_fact("PowerSeries.0.2", fp="0123456789ab"), credit_fact(focus=None, id=None)):
+        refuses(lambda: call(evidence={f"credit:{CREDIT}": fact}),
+                "is not a credit of the section the record judges")
 
 
 def test_marker_evidence_must_mark_the_records_section():
@@ -358,7 +372,7 @@ collect = collect_assess.collect
 @contextlib.contextmanager
 def fake_api(responses, statuses, files_at=None):
     """`gh_api` from `responses` (a missing path is a 404), `compare_status` from `statuses`."""
-    saved = (collect.gh_api, collect.compare_status, collect.file_at, collect.rev_parse)
+    saved = (collect.gh_api, collect.gh_api_paged, collect.compare_status, collect.file_at, collect.rev_parse)
 
     def gh_api(path):
         if path not in responses:
@@ -367,27 +381,38 @@ def fake_api(responses, statuses, files_at=None):
             raise responses[path]
         return responses[path]
 
+    def gh_api_paged(path):
+        if "/git/matching-refs/" in path and path not in responses:
+            return []
+        return gh_api(path)
+
     collect.gh_api = gh_api
+    collect.gh_api_paged = gh_api_paged
     collect.compare_status = lambda repo, base, head: statuses.get((repo, base, head))
     collect.file_at = lambda repo, ref, path: (files_at or {}).get((repo, ref, path))
     collect.rev_parse = lambda repo, ref: "7" * 40
     try:
         yield
     finally:
-        collect.gh_api, collect.compare_status, collect.file_at, collect.rev_parse = saved
+        (collect.gh_api, collect.gh_api_paged, collect.compare_status, collect.file_at,
+         collect.rev_parse) = saved
 
 
 CLAIMS = "ExampleOrg/claims"
 CODE = "ExampleOrg/Library"
-CREDIT_REF = f"repos/{CLAIMS}/git/ref/tauceti-credits/v1/{AREA}/PowerSeries.0.1/1/ab12cd34ef56"
+CHAINS = f"repos/{CLAIMS}/git/matching-refs/tauceti-credits/v1/{AREA}/PowerSeries.0.1/"
 TIP = "8" * 40
+OLD_TIP = "6" * 40
+
+
+def chain(fp="ab12cd34ef56", tip=TIP, slug="PowerSeries.0.1", rule=1):
+    return {"ref": f"refs/tauceti-credits/v1/{AREA}/{slug}/{rule}/{fp}", "object": {"sha": tip}}
 
 
 def test_collector_reads_credit_authors_only_from_the_credit_chain():
     message = json.dumps({"kind": "credit", "focus": AREA, "id": "PowerSeries.0.1", "fp": "ab12cd34ef56",
                           "fp_rule": 1, "author": WRITER})
-    responses = {CREDIT_REF: {"object": {"sha": TIP}},
-                 f"repos/{CLAIMS}/git/commits/{CREDIT}": {"message": message}}
+    responses = {CHAINS: [chain()], f"repos/{CLAIMS}/git/commits/{CREDIT}": {"message": message}}
     rec = entry()[0]
     with fake_api(responses, {(CLAIMS, CREDIT, TIP): "ahead"}):
         assert collect_assess.credit_fact(rec, CREDIT, CLAIMS) == credit_fact()
@@ -395,7 +420,7 @@ def test_collector_reads_credit_authors_only_from_the_credit_chain():
         assert collect_assess.credit_fact(rec, CREDIT, CLAIMS) == {"on_chain": False}
     with fake_api({}, {}):
         assert collect_assess.credit_fact(rec, CREDIT, CLAIMS) == {"on_chain": False}
-    with fake_api({CREDIT_REF: collect.CollectError("gh api failed: HTTP 502")}, {}):
+    with fake_api({CHAINS: collect.CollectError("gh api failed: HTTP 502")}, {}):
         try:
             collect_assess.credit_fact(rec, CREDIT, CLAIMS)
         except collect.CollectError:
@@ -404,12 +429,30 @@ def test_collector_reads_credit_authors_only_from_the_credit_chain():
             raise AssertionError("a failed read must crash, not read as an absent credit")
 
 
+def test_collector_finds_a_credit_on_an_earlier_chain_of_the_section():
+    """Every chain of the section is a candidate, the record's own first; a ref of another section
+    or of a deeper path under the prefix is not one."""
+    message = json.dumps({"kind": "credit", "focus": AREA, "id": "PowerSeries.0.1", "fp": "0123456789ab",
+                          "fp_rule": 1, "author": WRITER})
+    rows = [chain("0123456789ab", OLD_TIP), chain(), chain("ab12cd34ef56", "5" * 40, "PowerSeries.0.10"),
+            dict(chain(tip="4" * 40), ref=chain()["ref"] + "/x")]
+    rec = entry()[0]
+    with fake_api({CHAINS: rows}, {}):
+        assert collect_assess.section_chains(rec, CLAIMS) == [TIP, OLD_TIP]
+    responses = {CHAINS: rows, f"repos/{CLAIMS}/git/commits/{CREDIT}": {"message": message}}
+    with fake_api(responses, {(CLAIMS, CREDIT, OLD_TIP): "ahead"}):
+        assert collect_assess.credit_fact(rec, CREDIT, CLAIMS) == credit_fact(fp="0123456789ab")
+    # On no chain of the section: the chains of PowerSeries.0.10 and the deeper ref are not asked.
+    with fake_api(responses, {(CLAIMS, CREDIT, "5" * 40): "ahead", (CLAIMS, CREDIT, "4" * 40): "ahead"}):
+        assert collect_assess.credit_fact(rec, CREDIT, CLAIMS) == {"on_chain": False}
+
+
 def test_collector_resolves_revision_pin_and_markers():
     manifest = json.dumps({"packages": [{"name": "batteries", "rev": "1" * 40},
                                         {"name": "mathlib", "rev": MATHLIB}]})
     marker = entry(evidence=[{"kind": "marker", "ref": "4242"}])
     added = [entry(), marker]
-    responses = {CREDIT_REF: {"object": {"sha": TIP}},
+    responses = {CHAINS: [chain()],
                  f"repos/{CLAIMS}/git/commits/{CREDIT}": {"message": json.dumps({"kind": "credit", "author": WRITER})},
                  f"repos/{CODE}/pulls/4242": {"user": {"login": WRITER}, "body": "Fix a CI typo"}}
     statuses = {(CODE, R, "7" * 40): "ahead", (REPO, ROADMAP_COMMIT, MAIN): "identical",
