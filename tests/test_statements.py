@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import sys
 import tempfile
 
@@ -68,6 +69,35 @@ def test_statements_hash_follows_the_export_rule():
     text = "(n : ℕ) {x : «a\n b»} : n =\r\n  n"
     assert statements.statement_sha256(args, "n =\r\n  n") == hashlib.sha256(
         text.replace("\r\n  ", " ").encode()).hexdigest()
+
+
+def test_statements_hash_reads_literals_and_escaped_identifiers_as_units():
+    # The producer's docs-facts.md holds this text verbatim.
+    assert statements._LAYOUT_RE.pattern == (
+        r"""("(?:\\.|[^"\\])*"|(?<![\w'!?])'(?:\\(?:[\\"'nrt]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4})|[^\\'])'|«[^»]*»)|\r?\n[ \t]*""")
+    assert statements._LAYOUT_RE.flags & re.S
+    sha = statements.statement_sha256
+
+    def normalised(type_text, expected):
+        assert sha([], type_text) == hashlib.sha256((": " + expected).encode()).hexdigest(), type_text
+
+    assert sha([], "'«' = '«' ∧ True ∧ '»' = '»'") == sha([], "'«' = '«' ∧\n  True ∧ '»' = '»'")
+    assert sha([], "'«' = '«' ∧ True") != sha([], "'«' = '»' ∧ True")
+    normalised('s = "«" ∧\n  t = "»"', 's = "«" ∧ t = "»"')
+    normalised("«a\"b» =\n  «c\"d»", '«a"b» = «c"d»')
+    normalised("«a'b» =\n  «c'd»", "«a'b» = «c'd»")
+    for escape in ["\\'", "\\\\", '\\"', "\\n", "\\t", "\\x41", "\\u00AB", '"', "«"]:
+        normalised(f"'{escape}' =\n  «x»", f"'{escape}' = «x»")
+    normalised("f' a' b' =\n  g'' x!' y?'", "f' a' b' = g'' x!' y?'")
+    normalised("f' «a' =\n  b»", "f' «a' =\n  b»")
+    # Lean prints a line break in a string as `\n`; a raw one is content.
+    normalised('s = "a\n  b"', 's = "a\n  b"')
+    assert sha([], 's = "a\n  b"') != sha([], 's = "a b"')
+    normalised('s = "a\\\n  b" ∧\n t', 's = "a\\\n  b" ∧ t')
+    normalised('s = "\\"«" ∧\n t = "»"', 's = "\\"«" ∧ t = "»"')
+    # an opener without a closer is ordinary text
+    for odd in ['a " b =\n  c', "a « b =\n  c", "a ' b =\n  c", "'\\q' =\n  c"]:
+        normalised(odd, odd.replace("\n  ", " "))
 
 
 def test_a_pinned_statements_file_is_not_replaced_by_a_new_build():

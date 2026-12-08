@@ -34,7 +34,11 @@ FILENAME = "statements.json.gz"
 _SHA40 = re.compile(r"\A[0-9a-f]{40}\Z")
 _SHA64 = re.compile(r"\A[0-9a-f]{64}\Z")
 _PIN_RE = re.compile(r"\A(\S+)@([0-9a-f]{40})\Z")
-_LAYOUT_RE = re.compile(r"(«[^»]*»)|\r?\n[ \t]*")
+# The statements format's normalisation, verbatim: string and character literals and `«…»` are
+# kept whole, any other line break with its indentation is one space.
+_LAYOUT_RE = re.compile(
+    r"""("(?:\\.|[^"\\])*"|(?<![\w'!?])'(?:\\(?:[\\"'nrt]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4})|[^\\'])'|«[^»]*»)|\r?\n[ \t]*""",
+    re.S)
 
 
 class StatementsChanged(docs_mod.DocsGenerationChanged):
