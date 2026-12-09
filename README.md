@@ -331,6 +331,120 @@ for the RepresentationTheory children too, all at once, at the umbrella's next r
 the site reads sub-roadmap headers by then. Each entry can be deleted from the transcription file
 once its roadmap's report carries a header.
 
+## Section assessments
+
+A roadmap directory may also carry **`ASSESSMENTS.md`**, an append-only file of section
+assessments. Each record is an auditor's verdict on one section, at one fingerprint of its text,
+against the content repository at one revision R. `progress/assessments.py` parses, validates and
+renders it; `progress/assess_gate.py` is its publication check. Nothing in this repository writes
+or reads the file otherwise yet.
+
+```text
+<!--tauceti-assessments:v1 {"roadmap":"PowerSeries"}-->
+# Section assessments: PowerSeries
+
+An append-only record of assessments of the PowerSeries roadmap's sections, oldest first. …
+
+<!--tauceti-assessment:v1 {"at":"2026-12-06T10:00:00Z","auditor":"…","declarations":[…],"evidence":[{"kind":"credit","ref":"…"}],"fp":"ab12cd34ef56","fp_rule":1,"id":"…","independent":true,"mathlib":"…","revision":"…","roadmap_commit":"…","section":{"focus":"PowerSeries","id":"PowerSeries.0.1"},"verdict":"rejects"}-->
+## `PowerSeries.0.1` at `a1b2c3d`: evidence rejected
+
+The reason, at most 1,200 characters of plain text.
+```
+
+**Record keys**, all required and no others:
+
+| Key | Value |
+| --- | --- |
+| `section` | `{"focus", "id"}`, the section's key as target markers and credits name it; `focus` is this file's roadmap |
+| `fp`, `fp_rule` | the section's fingerprint (12 to 64 hex digits) and the number of the rule that computed it |
+| `roadmap_commit` | the roadmap repository commit whose section text was judged |
+| `revision` | R, the content repository commit judged against |
+| `mathlib` | the Mathlib commit R pins in its `lake-manifest.json` |
+| `verdict` | `confirms` or `rejects` (the evidence listed), `incomplete` (the section is incomplete at R), `not-assessed` |
+| `evidence` | what was judged: `{"kind": "credit", "ref": <credit record id>}` or `{"kind": "marker", "ref": "<pull request number>"}`; at least one for `confirms` and `rejects` |
+| `independent` | `true` when the author of every piece of evidence listed was read and none is the auditor (compared case-insensitively), `false` when any is the auditor or could not be read, `null` when `evidence` is empty |
+| `declarations` | the declarations reviewed, `{"name", "in": "TauCeti" or "Mathlib", "statement_sha256"?}` |
+| `auditor` | the account that made the assessment |
+| `at` | when, as `YYYY-MM-DDTHH:MM:SSZ` |
+| `id` | the SHA-256 of the record without `id`, a newline, and the reason |
+
+The header JSON is compact with sorted keys, and `<` and `>` are written as `<` and
+`>`. The reason is plain text: no HTML comment, no heading line, no control character other
+than a newline, no leading or trailing space. The file has one spelling: `parse` re-renders what
+it read and refuses the file unless that reproduces it exactly, so an unknown key, a reordered
+field, a second record with the same id, or a stray line is an error rather than something a reader
+might interpret.
+
+`independent` is `null`, not `false`, for a record that lists no evidence (an `incomplete` or
+`not-assessed` verdict with nothing reviewed): there is no author for the auditor to coincide with,
+and `false` would count it with records whose auditor did judge its own work. The key is present in
+every record all the same, so the key set stays fixed. A reader that wants independent assessments
+selects `true`.
+
+**The gate.** An update is a pull request from a branch `assess/<first 7 of R>/<Area>`, changing
+exactly `TauCetiRoadmap/<Area>/ASSESSMENTS.md` (or the same under `Completed/`) as a regular file,
+for a roadmap whose `README.md` is on the base branch. The file on the head must be the file on the
+base branch plus one to twenty records, and the whole file must parse. Every added record:
+
+- names the R the branch names, which is reachable from the content repository's `docgen` branch,
+  and the Mathlib commit R pins;
+- names a roadmap commit in the base branch's history;
+- names as auditor the account that opened the pull request;
+- names evidence that exists and belongs to its section: a credit must be on a credit chain of the
+  record's section (`refs/tauceti-credits/v1/<focus>/<id>/<fp_rule>/<fp>`, any `<fp_rule>/<fp>`)
+  and be a credit of that section by `focus` and `id`; a marker's pull request must exist in the
+  content repository and its body must carry a `tauceti-target:v1` marker whose `focus` and `id`
+  are the record's `section`;
+- states `independent` truly. A credit's author is the `author` of its record, read from the
+  claims repository at that commit on the credit chain; a marker's author is the author of the
+  content repository's pull request. The gate computes the value from those authors and refuses
+  a record that states anything else, in either direction.
+
+An auditor may judge evidence it wrote, and an evidence author that cannot be read is not a
+refusal: projects whose workers and auditors publish from one account would otherwise have every
+assessment refused. Such a record lands with `independent: false`, which readers can weigh.
+
+A credit and a marker are matched on section identity alone. A credit's `fp` and `fp_rule`, and a
+marker's `fp`, `fp_rule` and `roadmap_sha`, may differ from the record's or (for a marker) be
+missing: judging work done against an older text of the section, such as a credit queued for
+review when the section's text was strengthened, or a marker written before those fields existed,
+is an intended use, and the record's own `fp` says which text the verdict is about. The collector
+lists the section's credit chains (one paginated `git/matching-refs` read) and asks whether the
+credit is reachable from each, the record's own fingerprint first, until one answers. A `partial` marker counts as evidence, `confirms` included, since
+several partial pull requests may together complete a section; the verdict says whether the
+evidence listed does. The gate prints, for each marker cited, the fingerprints and `partial` flags
+of the markers that matched, so a reader of the run can see what the verdict was set against.
+
+All four verdicts land on these conditions alone: `confirms`, `rejects`, `incomplete` and
+`not-assessed` are published automatically, and none waits for a further review. Nothing else is
+required. An assessment at a revision that earlier records already name is as
+valid as the first, so there is no interval between updates, no cursor or window, and no snapshot
+that has to advance. What lands is the validated blob written into current `main` by
+compare-and-swap, as for reports.
+
+The pull request's head can still move after the last check before the swap, so what landed is
+the head that was validated, and the commit says so (`Validated head H of #N against main M`, with
+no closing keyword). After the swap the pull request is re-read: it is closed only while its head is
+H, and re-read after closing, since a close cannot name the head it expects. A head that moved
+before the close leaves the pull request open with a comment saying which head landed; one that
+moved while it was being closed is reopened, and a refused reopen fails the run. Either way the
+newer head goes through the gate on its own run (its push or the reopen offers it; a run that
+judged it before the swap finds `main` changed and leaves it open to be offered again). A push that
+arrives after the close took effect does not move a closed pull request's head.
+
+An update waits behind a busy merge queue, as reports do. With `hold_while_queue_busy`,
+`assess-merge.yml` reads the queue on `main` directly before every swap, through `merge.yml`'s own
+reader (`.github/scripts/merge_queue.sh`). While the queue holds an entry enqueued less than
+`queue_stale_seconds` ago (two hours by default), nothing lands and the pull request stays open to
+be offered again; an unreadable queue fails the run without landing. The caller template holds on
+every run but a dispatch by hand.
+
+`.github/scripts/collect_assess.py` gathers the facts at two pinned SHAs and
+`.github/workflows/assess-merge.yml` runs the gate and lands the file; the caller template is
+`roadmap-workflows/assess-merge.yml`, pinned like `progress-merge.yml`. The gate's decision is a
+function of collected facts and does not depend on the forge; the collector and the workflows read
+GitHub's API, like the report gate's.
+
 ## Trust boundary
 
 `STATUS.md` and `PROGRESS.md` are **machine-owned, and their prose is not security-validated**.

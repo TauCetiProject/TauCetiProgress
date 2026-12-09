@@ -1,0 +1,362 @@
+name: assess-merge
+
+# Validate a pull request that appends section assessments to one roadmap's ASSESSMENTS.md and,
+# only if every check passes, land it.
+#
+# Called by the roadmap repository's own `assess-merge.yml`, pinned to a full SHA of this
+# repository. It is wired like `merge.yml`, and for the same reason: the App that lands it bypasses
+# the base branch's ruleset, so the `validate` job is the whole gate.
+#
+#   validate  default token, read-only. Collects the pull request pinned to two immutable SHAs and
+#             runs progress.assess_gate. Never checks out or executes pull-request content.
+#   merge     needs: validate. Mints the App token and writes the one validated blob into `main` by
+#             compare-and-swap, then closes the pull request if its head is still the validated one.
+
+on:
+  workflow_call:
+    inputs:
+      runs_on:
+        description: JSON runner target for the caller's small automation jobs.
+        type: string
+        default: '"ubuntu-latest"'
+      tools_repository:
+        type: string
+        default: TauCetiProject/TauCetiTools
+      tools_ref:
+        type: string
+        default: ''
+      project_conf:
+        type: string
+        default: ''
+      pr:
+        description: The pull request number to consider.
+        required: true
+        type: number
+      progress_ref:
+        description: The TauCetiProgress ref to validate with (must equal the `uses:` SHA).
+        required: true
+        type: string
+      claims_repository:
+        description: The shared claims repository whose credit chains credit evidence must be on.
+        type: string
+        default: TauCetiProject/tauceti-claims
+      app_id:
+        description: Numeric id of an App the target repository's ruleset lists as a bypass actor.
+        required: true
+        type: string
+      dry_run:
+        description: Validate and report, but never land.
+        required: false
+        default: false
+        type: boolean
+      hold_while_queue_busy:
+        description: >
+          Do not move `main` while the repository's merge queue holds entries, as in merge.yml. An
+          update held this way is validated but not landed; its pull request stays open for the
+          caller to offer again.
+        required: false
+        default: false
+        type: boolean
+      queue_stale_seconds:
+        description: >
+          With `hold_while_queue_busy`: a queue whose oldest entry was enqueued at least this long ago
+          is taken to be stuck for other reasons and does not hold an update back.
+        required: false
+        default: 7200
+        type: number
+    secrets:
+      APP_PRIVATE_KEY:
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  validate:
+    runs-on: ${{ fromJSON(inputs.runs_on) }}
+    # `write` only so a refusal can be explained on the pull request itself.
+    permissions:
+      contents: read
+      pull-requests: write
+    outputs:
+      allowed: ${{ steps.gate.outputs.allowed }}
+      roadmap_dir: ${{ steps.gate.outputs.roadmap_dir }}
+      completed_dir: ${{ steps.gate.outputs.completed_dir }}
+    steps:
+      - name: Check out the validator
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: TauCetiProject/TauCetiProgress
+          ref: ${{ inputs.progress_ref }}
+          path: validator
+          persist-credentials: false
+
+      - name: Checkout configured shared tools
+        if: inputs.tools_ref != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.tools_repository }}
+          ref: ${{ inputs.tools_ref }}
+          path: .tauceti-tools
+          persist-credentials: false
+
+      - name: Install pinned validator dependencies in a job-private environment
+        run: |
+          set -euo pipefail
+          validator_env="$(mktemp -d "$RUNNER_TEMP/progress-validator.XXXXXX")"
+          python3 -m venv "$validator_env"
+          "$validator_env/bin/python" -m pip install ./validator
+          echo "PROGRESS_VALIDATOR_PYTHON=$validator_env/bin/python" >> "$GITHUB_ENV"
+
+      - name: Load project configuration
+        env:
+          PYTHONPATH: ${{ github.workspace }}/.tauceti-tools
+          PROJECT_CONF: ${{ inputs.project_conf }}
+        run: |
+          if [ -n "$PROJECT_CONF" ]; then
+            test -n '${{ inputs.tools_ref }}'
+            "$PROGRESS_VALIDATOR_PYTHON" -m tauceti_tools config environment --conf "$PROJECT_CONF" --github-env "$GITHUB_ENV"
+          fi
+
+      # Exit 0 allows, exit 3 with `REFUSED:` is a considered refusal, anything else is a crash and
+      # turns the run red. The refusal quotes pull-request data, so it goes through a file, never
+      # through `${{ }}` in the script.
+      - name: Collect and judge the update, pinned to immutable SHAs
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          REPO: ${{ github.repository }}
+          CLAIMS_REPO: ${{ inputs.claims_repository }}
+        run: |
+          set +e -uo pipefail
+          {
+            echo "roadmap_dir=${TAUCETI_ROADMAP_DIR:-TauCetiRoadmap}"
+            echo "completed_dir=${TAUCETI_COMPLETED_DIR:-Completed}"
+          } >> "$GITHUB_OUTPUT"
+          if ! [[ "$PR" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error title=bad input::\`pr\` is not a pull request number"
+            exit 1
+          fi
+          if ! "$PROGRESS_VALIDATOR_PYTHON" validator/.github/scripts/collect_assess.py \
+                 --repo "$REPO" --pr "$PR" --claims-repo "$CLAIMS_REPO" --out bundle.json --head-out head.txt; then
+            echo "::error title=assessment gate crashed::#$PR could not be collected"
+            exit 1
+          fi
+          "$PROGRESS_VALIDATOR_PYTHON" -c 'import sys; sys.path.insert(0, "validator"); from progress.assess_gate import main; sys.exit(main())' \
+            --bundle bundle.json --result result.json > gate.out 2>&1
+          rc=$?
+          cat gate.out
+          if [ "$rc" -eq 0 ]; then
+            allowed="$(jq -c --argjson pr "$PR" '. + {pr: $pr}' result.json)" || exit 1
+            echo "allowed=$allowed" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$rc" -ne 3 ] || ! head -n1 gate.out | grep -q '^REFUSED: '; then
+            echo "::error title=assessment gate crashed::#$PR exit $rc"
+            exit 1
+          fi
+          head_sha="$(jq -r '.head_sha // ""' bundle.json)"
+          {
+            printf 'The automated assessment gate did not land this pull request.\n\n```\n'
+            sed -n 's/^REFUSED: //p' gate.out
+            printf '```\n\nIt is left for a human to review.\n'
+            if [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+              printf '\n<!-- assess-gate-refused-head: %s -->\n' "$head_sha"
+            fi
+          } > refusal.md
+          gh pr comment "$PR" --repo "$REPO" --body-file refusal.md \
+            || echo "::warning title=refusal not posted::could not comment on #$PR"
+          echo "allowed=" >> "$GITHUB_OUTPUT"
+
+  merge:
+    needs: validate
+    if: ${{ inputs.dry_run == false && needs.validate.outputs.allowed != '' }}
+    runs-on: ${{ fromJSON(inputs.runs_on) }}
+    steps:
+      # The landing step sources the merge-queue reader from it, at the pinned ref.
+      - name: Check out the validator
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: TauCetiProject/TauCetiProgress
+          ref: ${{ inputs.progress_ref }}
+          path: validator
+          persist-credentials: false
+
+      - name: Mint the App token
+        id: token
+        uses: actions/create-github-app-token@f8d387b68d61c58ab83c6c016672934102569859  # v3.0.0
+        with:
+          app-id: ${{ inputs.app_id }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name || 'TauCetiRoadmap' }}
+          permission-pull-requests: write
+          permission-contents: write
+
+      # A compare-and-swap on the ref, as in merge.yml: `main`'s own tree with the one validated
+      # blob written in, parented on the `main` it was built from, updated with force=false. The
+      # verdict read `main` in two places, the file itself and the roadmap's README.md; if `main`
+      # moved, the update is rebuilt on it only while both still read the same. With
+      # `hold_while_queue_busy` the queue is read directly before every swap, as in merge.yml.
+      - name: Land the validated blob by compare-and-swap on refs/heads/main
+        id: land
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPO: ${{ github.repository }}
+          ALLOWED: ${{ needs.validate.outputs.allowed }}
+          ROADMAP_DIR: ${{ needs.validate.outputs.roadmap_dir }}
+          COMPLETED_DIR: ${{ needs.validate.outputs.completed_dir }}
+          HOLD_WHILE_QUEUE_BUSY: ${{ inputs.hold_while_queue_busy }}
+          QUEUE_STALE_SECONDS: ${{ inputs.queue_stale_seconds }}
+          QUEUE_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Re-checked here rather than trusted, because this job holds the write token.
+          allowed="$(jq -ec --arg active "$ROADMAP_DIR" --arg completed "$COMPLETED_DIR" '
+            def sha: type == "string" and test("^[0-9a-f]{40}$");
+            if (.pr | type == "number") and (.head_sha | sha) and (.main_sha | sha) and (.blob | sha)
+               and (.parent == $active or .parent == $completed)
+               and (.area | type == "string" and test("^[A-Za-z0-9]+$"))
+               and .path == (.parent + "/" + .area + "/ASSESSMENTS.md")
+            then . else error("validate did not give one assessments path, its blob and two commits") end' <<< "$ALLOWED")"
+          field() { jq -r --arg f "$1" '.[$f]' <<< "$allowed"; }
+          pr="$(field pr)"; path="$(field path)"; blob="$(field blob)"; validated_main="$(field main_sha)"
+          dir="${path%/ASSESSMENTS.md}"
+
+          blob_at() {
+            local out
+            if out="$(gh api "repos/$REPO/contents/$2?ref=$1" --jq .sha 2> lookup.err)"; then
+              [[ "$out" =~ ^[0-9a-f]{40}$ ]] || return 1
+              echo "$out"
+            elif grep -q 'HTTP 404' lookup.err; then
+              echo absent
+            else
+              cat lookup.err >&2
+              return 1
+            fi
+          }
+          read_by_verdict() {
+            local file readme
+            file="$(blob_at "$1" "$path")" || return 1
+            readme="$(blob_at "$1" "$dir/README.md")" || return 1
+            echo "ASSESSMENTS.md=$file README.md=$readme"
+          }
+          validated="$(read_by_verdict "$validated_main")"
+          source validator/.github/scripts/merge_queue.sh
+
+          base="$(gh api "repos/$REPO/commits/main" --jq .sha)"
+          landed=false
+          for _ in 1 2 3 4 5; do
+            if [ "$base" != "$validated_main" ] && [ "$(read_by_verdict "$base")" != "$validated" ]; then
+              echo "::warning title=not landed::$path on main ${base:0:7} is not what #$pr was validated against"
+              break
+            fi
+            state="$(gh api "repos/$REPO/pulls/$pr" \
+                       --jq '[.state, .head.sha, .base.repo.full_name, .base.ref, (.draft | tostring)] | join(" ")')"
+            if [ "$state" != "open $(field head_sha) $REPO main false" ]; then
+              echo "::warning title=not landed::#$pr is now '$state'; it changed after validation"
+              break
+            fi
+            base_tree="$(gh api "repos/$REPO/git/commits/$base" --jq .tree.sha)"
+            tree="$(jq -n --arg base "$base_tree" --arg path "$path" --arg sha "$blob" \
+                      '{base_tree: $base, tree: [{path: $path, mode: "100644", type: "blob", sha: $sha}]}' \
+                    | gh api -X POST "repos/$REPO/git/trees" --input - --jq .sha)"
+            area="${dir##*/}"
+            commit="$(gh api -X POST "repos/$REPO/git/commits" \
+              -f message="$(printf 'assessments: %s\n\nValidated head %s of #%s against main %s.' \
+                              "$area" "$(field head_sha)" "$pr" "$validated_main")" \
+              -f tree="$tree" -f parents[]="$base" --jq .sha)"
+            if [ "$HOLD_WHILE_QUEUE_BUSY" = "true" ]; then
+              if ! queue="$(queue_state)"; then
+                echo "::error title=not landed::the merge queue could not be read, so nothing was landed"
+                exit 1
+              fi
+              if [ "$queue" != idle ]; then
+                echo "::notice title=held for the merge queue::$queue; nothing was landed and #$pr stays open"
+                break
+              fi
+            fi
+            if gh api -X PATCH "repos/$REPO/git/refs/heads/main" \
+                 -f sha="$commit" -F force=false > /dev/null 2> update.err; then
+              landed=true
+              break
+            fi
+            after="$(gh api "repos/$REPO/commits/main" --jq .sha || echo unknown)"
+            if ! [[ "$after" =~ ^[0-9a-f]{40}$ ]] || [ "$after" = "$base" ]; then
+              echo "::warning title=not landed::the update failed and main is ${after:0:7}"
+              cat update.err
+              break
+            fi
+            if [ "$after" = "$commit" ] || [ "$(gh api "repos/$REPO/compare/$commit...$after" \
+                   --jq .status || echo unknown)" = ahead ]; then
+              landed=true
+              break
+            fi
+            base="$after"
+          done
+          echo "landed=$landed" >> "$GITHUB_OUTPUT"
+          if [ "$landed" = true ]; then
+            echo "commit=$commit" >> "$GITHUB_OUTPUT"
+            echo "pr=$pr" >> "$GITHUB_OUTPUT"
+            echo "head=$(field head_sha)" >> "$GITHUB_OUTPUT"
+            printf 'main advanced to %s with %s as validated at head %s\n' \
+              "${commit:0:7}" "$path" "$(field head_sha | cut -c1-7)"
+          fi
+
+      # The head can move after the landing step last read it, and closing takes no expected head.
+      # So the pull request is closed only while its head is the validated one, re-read after the
+      # close; a head that moved meanwhile is reopened. A newer head is left open to go through the
+      # gate: as a push, or the reopen, offers it again. A push after the close took effect does
+      # not move a closed pull request's head, so nothing of it was taken as landed.
+      - name: Close the pull request if the head that landed is still its head
+        if: steps.land.outputs.landed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ steps.land.outputs.pr }}
+          COMMIT: ${{ steps.land.outputs.commit }}
+          VALIDATED_HEAD: ${{ steps.land.outputs.head }}
+        run: |
+          set +e -uo pipefail
+          say() {
+            printf '%s\n' "$1" > note.md
+            gh pr comment "$PR" --repo "$REPO" --body-file note.md \
+              || echo "::warning title=comment not posted::could not comment on #$PR"
+          }
+          newer="\`main\` now holds this pull request's assessments as validated at head $VALIDATED_HEAD, landed as $COMMIT. The head has moved since, and what it adds was not landed; the pull request stays open for its current head to go through the gate."
+          closing=false
+          for attempt in 1 2 3 4; do
+            if ! now="$(gh api "repos/$REPO/pulls/$PR" --jq '.state + " " + .head.sha')"; then
+              sleep "$attempt"; continue
+            fi
+            state="${now%% *}"; head="${now#* }"
+            if [ "$head" != "$VALIDATED_HEAD" ] && [ "$state" = open ]; then
+              echo "::notice title=left open::#$PR moved to ${head:0:7} after ${VALIDATED_HEAD:0:7} was validated"
+              say "$newer"
+              exit 0
+            fi
+            if [ "$head" != "$VALIDATED_HEAD" ] && [ "$closing" = false ]; then
+              echo "::notice::#$PR was closed at ${head:0:7} by someone else; leaving it"
+              exit 0
+            fi
+            if [ "$head" != "$VALIDATED_HEAD" ]; then
+              if gh pr reopen "$PR" --repo "$REPO"; then
+                echo "::warning title=reopened::#$PR moved to ${head:0:7} while it was being closed"
+                say "$newer"
+                exit 0
+              fi
+              echo "::error title=newer head closed::#$PR moved to ${head:0:7} while it was being closed and could not be reopened"
+              exit 1
+            fi
+            if [ "$state" = closed ]; then
+              say "Landed on \`main\` as $COMMIT by compare-and-swap of the file validated at head $VALIDATED_HEAD."
+              exit 0
+            fi
+            gh pr close "$PR" --repo "$REPO" || true
+            closing=true
+            sleep "$attempt"
+          done
+          echo "::error title=pull request stranded::#$PR is '${now:-unreadable}' but its head ${VALIDATED_HEAD:0:7} landed as $COMMIT"
+          exit 1
