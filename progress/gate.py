@@ -318,6 +318,13 @@ def check_section_prs(section_prs, section):
             f"{len(stray)} listed pull request(s) did not land in {section['from_sha'][:7]}.."
             f"{section['to_sha'][:7]} and cannot be carried from behind it: {shown}{more}"
         )
+    from .plan import PASSED_CARRY_LIMIT
+
+    in_window = set(section_prs.get("window") or ())
+    carried = [n for n in section["prs"] if n not in in_window]
+    if len(carried) > PASSED_CARRY_LIMIT:
+        _refuse(f"the section carries {len(carried)} pull requests from behind its cursor; "
+                f"at most {PASSED_CARRY_LIMIT} may be carried")
     return True
 
 

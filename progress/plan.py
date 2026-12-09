@@ -444,12 +444,68 @@ def area_window(repo_dir, area_prs, from_sha, to_sha, commit_prs=(), **history):
     return [n for n in numbers if n in wanted]
 
 
-class PassedCitations:
-    """Mainline commits that cite their PR by `Source-PR` alone, by position on the chain to `to_sha`.
+# Most pull requests one section carries from behind its cursor beyond those its window already
+# holds; the rest ride later sections. On 7 Dec 2026 HeegaardFloer had 92 labelled, landed pull
+# requests in no section.
+PASSED_CARRY_LIMIT = 20
 
-    Readers before #52 saw only subjects, so a report whose window held such a commit left its PR
-    out and moved the cursor past it (#58). `behind` finds those for one roadmap, so its next
-    section can carry them. One history read serves every roadmap in a plan.
+
+def _surviving(repo_dir, to_sha):
+    """`live` for `PassedCitations.behind`: the candidates with a Lean file they changed still in
+    `to_sha`. A section whose pull requests left nothing in the documented commit is refused by
+    `facts`, so a batch of those alone would be chosen again every round."""
+    def live(candidates):
+        from .commit_attribution import read_commits
+
+        commits = read_commits(repo_dir, [sha for shas in candidates.values() for sha in shas])
+        touched = {number: {path for sha in shas for path in commits[sha][2] if path.endswith(".lean")}
+                   for number, shas in candidates.items()}
+        paths, present = sorted(set().union(*touched.values())), set()
+        for start in range(0, len(paths), 200):
+            listed = window.git(["ls-tree", "-r", "-z", "--name-only", to_sha, "--", *paths[start:start + 200]],
+                                repo_dir)
+            present.update(path for path in listed.split("\0") if path)
+        return {number for number, changed in touched.items() if changed & present}
+    return live
+
+
+def _reportable_carry(best, code_dir, to_sha, docs, facades, source):
+    """Move `best` to the first carry batch `facts` can attribute something to; False if none can.
+
+    `facts` refuses a section it can attribute nothing to, and at one documented commit the planner
+    would offer that batch again every round. Carried pull requests can make a roadmap the choice
+    without giving `facts` anything, so a section that carries any has its facts collected here
+    as well as in their own stage.
+    """
+    from . import facts
+
+    base, first = int(to_sha[:12], 16), (best["carried"], best["prs"])
+    for step in range(max(best["carry_turns"], 1) if best["carried"] else 0):
+        if step:
+            best["carried"] = best["carry"](base + step)
+            best["prs"] = best["fresh"] + [number for number in best["carried"] if number not in best["fresh"]]
+        try:
+            facts.collect(code_dir, best["from_sha"], to_sha, pr_numbers=best["prs"], docs=docs, facades=facades,
+                          carried={sha: number for number, shas in best["carried"].items() for sha in shas},
+                          **({"source_record": source.record()} if source else {}))
+        except facts.EmptyWindow:
+            continue
+        except Exception:  # noqa: BLE001
+            # Anything else is the facts stage's to report, on the batch already chosen.
+            return True
+        return True
+    best["carried"], best["prs"] = first
+    return not best["carried"]
+
+
+class PassedCitations:
+    """Mainline commits that cite a PR, by position on the chain to `to_sha`.
+
+    A report moves its cursor past a PR it could not see: readers before #52 saw only subjects and
+    missed a `Source-PR` citation (#58), and a PR labelled after its window closed, by a relabel or
+    after a labeller outage, was in no label history when the window was planned. `behind` finds
+    those for one roadmap, so its next section can carry them. One history read serves every
+    roadmap in a plan.
     """
 
     def __init__(self, repo_dir, to_sha, **history):
@@ -460,15 +516,24 @@ class PassedCitations:
             chain = window.git(["rev-list", "--first-parent", self._to_sha, "--"], self._repo_dir).split()
             self._position = {sha: i for i, sha in enumerate(chain)}  # newest first
             self._rows = [(self._position[sha], sha, number) for sha, number
-                          in window.citation_only_prs(self._repo_dir, self._to_sha, **self._history)]
+                          in window.citation_only_prs(self._repo_dir, self._to_sha, numbered=True,
+                                                      **self._history)]
 
-    def behind(self, cursor, area_prs, reported):
+    def behind(self, cursor, area_prs, reported, limit=None, keep=(), live=None, turn=0):
         """`{pr_number: [sha, ...]}`, newest first: labelled, landed at or behind `cursor`, in no section.
 
-        Every citation-only commit of a carried PR is kept, so a later empty landing of it, behind
-        the cursor or in the new window, does not hide the one that made the change. `reported` is
-        every number the roadmap's sections list. Unlike a window, this does trust that list: a
-        section claiming a number only stops that number being carried.
+        Every commit citing a carried PR is kept, so a later empty landing of it, behind the cursor
+        or in the new window, does not hide the one that made the change. `reported` is every number
+        the roadmap's sections list. Unlike a window, this does trust that list: a section claiming
+        a number only stops that number being carried.
+
+        `limit` bounds the PRs carried beyond `keep`, the window's own: a PR that lands again in
+        the window keeps its earlier commits whatever the limit. The rest are ordered, those
+        `live` returns first and then by earliest landing, and cut into batches of `limit`; `turn`
+        picks the batch. A planner passes a number that changes with the documented commit: `facts`
+        refuses a section it can attribute nothing to, and a fixed choice would then offer the same
+        batch every round with reportable pull requests waiting behind it. A reader checking a
+        section passes no limit, since any of them may be carried.
         """
         self._load()
         at = self._position.get(cursor)
@@ -478,6 +543,16 @@ class PassedCitations:
         for i, sha, number in self._rows:
             if i >= at and number in area_prs and number not in reported:
                 found.setdefault(number, []).append(sha)
+        extra = [number for number in found if number not in keep]
+        if limit is not None and len(extra) > limit:
+            alive = live({number: found[number] for number in extra}) if live else set(extra)
+            # Rows are newest first, so each PR's last commit is its earliest landing.
+            extra.sort(key=lambda number: (number not in alive, -self._position[found[number][-1]]))
+            # A short last batch is filled from the front: a section that could carry `limit`
+            # must not fall under a planner's minimum because of where the cut fell.
+            at = limit * (turn % -(-len(extra) // limit))
+            dropped = set(extra) - {extra[(at + i) % len(extra)] for i in range(limit)}
+            found = {number: shas for number, shas in found.items() if number not in dropped}
         return found
 
 
@@ -793,13 +868,14 @@ def build_plan(
     # against every roadmap so that a pull request naming another area is not credited here.
     from .commit_attribution import Attribution
 
-    attribution = Attribution(code_dir, all_areas, tip=tip, history=history)
+    attribution = Attribution(code_dir, all_areas, tip=tip, history=history,
+                              roadmap_labels=source.content.roadmap_labels if source else gh.roadmap_labels)
     passed = PassedCitations(code_dir, to_sha, **history)
 
     def consider(area):
         rel_dir, status_text, progress_text, from_sha = eligible[area]
         area_prs = histories[area]
-        if not area_prs and not attribution.enabled:
+        if not area_prs and not attribution.enabled and from_sha is None:
             skipped.append(f"{area}: no merged PRs yet")
             return
 
@@ -857,17 +933,32 @@ def build_plan(
         # The failure it guarded against is a PR appearing in two reports after someone changed its
         # label. That is cosmetic. Silently unreportable history is not, so the trade goes the other
         # way.
-        commit_prs = (attribution.in_window(area, from_sha, to_sha)
-                      if window.is_ancestor(code_dir, from_sha, to_sha) else {})
-        if not area_prs and not commit_prs:
+        commit_prs = {}
+        if window.is_ancestor(code_dir, from_sha, to_sha):
+            commit_prs = attribution.in_window(area, from_sha, to_sha)
+            # A pull request merged while the labeller was not running has no label to be found by.
+            # Only this roadmap's own history excludes one: another's may be a cached copy holding
+            # a label since removed, and the forge is asked about every pull request that counts.
+            in_window = {**attribution.unlabelled(area, from_sha, to_sha, set(area_prs)), **area_prs}
+        else:
+            in_window = area_prs
+        if not in_window and not commit_prs:
             skipped.append(f"{area}: no merged PRs yet")
             return
-        fresh = area_window(code_dir, area_prs, from_sha, to_sha, commit_prs, **history)
+        fresh = area_window(code_dir, in_window, from_sha, to_sha, commit_prs, **history)
         # The one exception to the window being the only authority: work an earlier reader could
         # not see. It rides in this section's `prs`, since the cursor cannot go back for it.
-        carried = {}
+        carried, carry, turns = {}, None, 1
         if not bootstrapped:
-            carried = passed.behind(from_sha, area_prs, files.reported_prs(progress_text))
+            reported = files.reported_prs(progress_text)
+
+            def carry(turn):
+                return passed.behind(from_sha, area_prs, reported, limit=PASSED_CARRY_LIMIT, keep=set(fresh),
+                                     live=_surviving(code_dir, to_sha), turn=turn)
+
+            carried = carry(int(to_sha[:12], 16))
+            extra = sum(1 for number in passed.behind(from_sha, area_prs, reported) if number not in fresh)
+            turns = -(-extra // PASSED_CARRY_LIMIT) if PASSED_CARRY_LIMIT else 1
         if not fresh and not carried:
             skipped.append(f"{area}: nothing new since {from_sha[:7]}")
             return
@@ -879,6 +970,9 @@ def build_plan(
                 "from_sha": from_sha,
                 "prs": fresh + [number for number in carried if number not in fresh],
                 "carried": carried,
+                "fresh": fresh,
+                "carry": carry,
+                "carry_turns": turns,
                 "bootstrapped": bootstrapped,
                 "status_text": status_text,
                 "progress_text": progress_text,
@@ -917,21 +1011,30 @@ def build_plan(
     # recorded past that PR's merge would leave it out of every later window. So the chosen area is
     # read in full before its window is planned, and the choice is made again if that changed it.
     refreshed = set()
-    while label_cache is not None and best["area"] not in refreshed:
-        area = best["area"]
-        refreshed.add(area)
-        exact = (labels_reader.refresh(label_cache, area) if source
-                 else gh.refresh_cached_area(label_cache, area))
-        if exact == histories[area]:
+    while True:
+        while label_cache is not None and best["area"] not in refreshed:
+            area = best["area"]
+            refreshed.add(area)
+            exact = (labels_reader.refresh(label_cache, area) if source
+                     else gh.refresh_cached_area(label_cache, area))
+            if exact == histories[area]:
+                break
+            histories[area] = exact
+            candidates.remove(best)
+            consider(area)
+            ranked, reason = choose()
+            best = ranked[0]
+        facades = read_area_facades(roadmap_dir, best["rel_dir"])
+        if _reportable_carry(best, code_dir, to_sha, docs, facades, source):
             break
-        histories[area] = exact
+        # Its backlog and cursor stay as they are; another roadmap may be due at this commit.
         candidates.remove(best)
-        consider(area)
+        skipped.append(f"{best['area']}: nothing attributable in any batch of its carried pull requests "
+                       f"at {to_sha[:7]}")
         ranked, reason = choose()
         best = ranked[0]
     area_layers, area_readme_sha = read_area_layers(roadmap_dir, best["rel_dir"])
     sub_roadmaps = read_sub_roadmaps(roadmap_dir, best["area"], best["rel_dir"])
-    facades = read_area_facades(roadmap_dir, best["rel_dir"])
 
     from .facts import required_modules
 

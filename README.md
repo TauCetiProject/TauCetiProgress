@@ -159,13 +159,26 @@ closed PRs: bors squash merges close PRs without setting GitHub's merged flag, w
 also appear in the closed query. Only PR numbers found on the first-parent history enter a report,
 so closing a PR without landing it does not count as progress.
 
-One kind of PR enters a report from outside its window. A mainline commit that names its PR only in a
-`Source-PR` citation was invisible to readers that looked at subjects alone, and reports written by
-them moved the cursor past it. A PR labelled for the roadmap, landed by such a commit at or behind
-the cursor, and listed in no section is carried into the next section's `prs`; the plan names it
-under `carried`, one row per such commit with its landing date, and `facts` attributes its
-declarations. The merge gate holds a section's `prs` to the same two sources: each must be cited on
-the first-parent chain of its window, or meet this carry rule.
+A PR that merged with no `roadmap/` label at all (the labeller was not running while it was open) is
+attributed by its merged commit instead: the labeller's own `classify` reads the commit message and
+paths, and the forge is asked to confirm that the PR carries no roadmap label. Any roadmap label,
+`roadmap/none` and `roadmap/Unknown` included, is kept as the answer. This applies inside a window;
+a roadmap's first window is still placed by its labelled work.
+
+One kind of PR enters a report from outside its window: one a report moved its cursor past without
+seeing. Its label came after the window closed (a relabel, or a labeller outage), or its commit named
+it only in a `Source-PR` citation that earlier readers did not look at. A PR labelled for the roadmap,
+landed at or behind the cursor, and listed in no section is carried into the next section's `prs`;
+the plan names it under `carried`, one row per commit citing it with its landing date, and `facts`
+attributes its declarations. Beyond the PRs its window already holds, a section carries at most 20.
+The backlog is ordered, PRs with a changed Lean file still in the documented commit first and then by
+earliest landing, and cut into batches of 20 (a short last batch is filled from the front); the
+documented commit picks the batch, and when `facts` can attribute nothing to it the planner moves to
+the next that it can; a roadmap with nothing attributable in any batch is passed over for that
+documented commit. The rest ride later sections. The merge gate refuses a section that carries
+more than 20. The merge gate holds a section's `prs` to the same two sources: each must be cited on
+the first-parent chain of its window, or meet this carry rule. A PR that one roadmap reported and a
+relabel then moved to another is carried there too, and so appears in both.
 
 Wall-clock time is used only for display. A cursor made of timestamps would be wrong: a worker
 clock running fast advances it past PRs whose merge times then fall *before* the stored cursor, and

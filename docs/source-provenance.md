@@ -64,6 +64,22 @@ commit-attributed pull request competes with the labelled merges to start the
 first window. A pull request split across a window boundary is read across up to
 32 consecutive commits on either side, so neighbouring windows classify it alike;
 the first commit citing anything else ends that read, and only its message is read.
+
+The report repository's own pull requests are attributed by label, with one
+exception. A pull request in an area's window that the area's label history does
+not hold is classified from its merged commits in the same way, and
+`Attribution.unlabelled` counts it for the area its commits name once the forge
+confirms that it carries no `roadmap/` label (`gh.roadmap_labels`, or
+`NativeRepository.roadmap_labels` on Forgejo: one request per pull request whose
+commits name the area being planned). A pull request with any roadmap label keeps
+it. An unreadable label aborts planning. A classification is kept for the commits
+it was read from, since another window can hold other landings of the same pull
+request, and a description the labeller cannot parse names no roadmap. Only the
+roadmap's own label history excludes a pull request from this: another roadmap's
+may be a cached copy holding a label since removed. The forge then decides. No
+roadmap label, or the roadmap's own (a cache can lag it), counts; any other keeps
+what it says; a number that is an issue is left out. Windows only: a first window is placed
+without these pull requests.
 Provenance errors outside those reads cannot stop a report, and an unreported
 area that only commit attribution could start is set aside when its history is
 unreadable. Disabled, nothing extra is read. The merge collector computes a first

@@ -69,7 +69,7 @@ class CommitAttribution(unittest.TestCase):
         section = files.render_section(area, self.initial, to_sha, [1], "window", "body")
         (self.roadmap / "TauCetiRoadmap" / area / "PROGRESS.md").write_text(files.new_progress_file(area) + section)
 
-    def plan(self, labels, area, documented=None):
+    def plan(self, labels, area, documented=None, **options):
         documented = documented or window.head_sha(self.code, "main")
         reader = SimpleNamespace(source_commit=lambda: documented, generation="pages/test",
                                  require_coverage=lambda paths: None, pin=lambda: {"source_commit": documented})
@@ -77,6 +77,7 @@ class CommitAttribution(unittest.TestCase):
                 patch.object(gh, "closed_prs_for_areas",
                              lambda areas, **_: {a: {n: None for n in labels.get(a, [])} for a in areas}):
             return plan.build_plan(self.roadmap, self.code, open_prs=[], ref="main", min_prs=1, only_area=area,
+                                   **options,
                                    commits=[{"commit": {"committedDate": "2026-01-01T00:00:00Z"},
                                              "messageHeadline": "progress: X (2026-01-01)"}])
 
@@ -204,6 +205,184 @@ class CommitAttribution(unittest.TestCase):
         self.assertEqual(attribution.in_window("Surfaces", middle, tip), {})
         self.assertEqual(commit_attribution.Attribution(self.code, {"Surfaces"}, tip=middle)
                          .in_window("Surfaces", self.initial, window.first_parent_before(self.code, middle)), {})
+
+    def unlabelled_history(self):
+        """A reported roadmap, then five pull requests of the report repository; only #5 is in a label history."""
+        start = self.commit("feat: reported (#1)", ["TauCeti/Old.lean"])
+        self.report("Surfaces", start)
+        self.commit("feat: labelled (#5)", ["TauCeti/A.lean"])
+        self.commit("feat: unlabelled (#6)\n\nRoadmap: Surfaces", ["TauCeti/B.lean"])
+        self.commit("feat: another roadmap (#7)\n\nRoadmap: Curves", ["TauCeti/C.lean"])
+        self.commit("feat: labelled unknown (#8)\n\nRoadmap: Surfaces", ["TauCeti/D.lean"])
+        self.commit("chore: tooling (#9)\n\nRoadmap: Surfaces", ["scripts/tool.py"])
+        return start
+
+    def test_a_pull_request_merged_without_a_roadmap_label_is_attributed_by_its_commit(self):
+        start = self.unlabelled_history()
+        asked = []
+
+        def roadmap_labels(numbers):
+            asked.extend(numbers)
+            return {number: ["roadmap/Unknown"] if number == 8 else [] for number in numbers}
+
+        for sources in (SOURCE, ""):
+            with self.subTest(sources=sources), patch.dict(os.environ, {COMMIT_SOURCES_ENV: sources}), \
+                    patch.object(gh, "roadmap_labels", roadmap_labels):
+                del asked[:]
+                got = self.plan({"Surfaces": [5]}, "Surfaces")
+                self.assertEqual((got["prs"], got["from_sha"]), ([6, 5], start))
+                # The forge is asked only about pull requests whose commits name this roadmap.
+                self.assertEqual(asked, [6, 8])
+                # A roadmap with a cursor and no labelled pull request at all is still planned.
+                self.assertEqual(self.plan({}, "Surfaces")["prs"], [6])
+
+    def test_unlabelled_pull_requests_do_not_place_a_first_window(self):
+        self.unlabelled_history()
+        (self.roadmap / "TauCetiRoadmap/Surfaces/PROGRESS.md").unlink()
+        with patch.object(gh, "roadmap_labels", lambda numbers: {number: [] for number in numbers}):
+            got = self.plan({"Surfaces": [8]}, "Surfaces")
+        self.assertEqual(got["prs"], [8])
+        with patch.object(gh, "roadmap_labels", side_effect=gh.GhError("unreadable")), \
+                self.assertRaises(gh.GhError):
+            self.plan({"Surfaces": [5]}, "Surfaces")
+
+    def test_a_label_the_cache_refresh_finds_removed_no_longer_excludes_its_pull_request(self):
+        start = self.unlabelled_history()
+        cache = pathlib.Path(self.code).parent / "labels.json"
+        with patch.object(gh, "cached_closed_prs_for_areas", lambda path, areas, **_: {"Surfaces": {5: None, 6: None}}), \
+                patch.object(gh, "refresh_cached_area", lambda path, area: {5: None}), \
+                patch.object(gh, "roadmap_labels", lambda numbers: {n: ["roadmap/Unknown"] if n == 8 else [] for n in numbers}):
+            got = self.plan({}, "Surfaces", label_cache=cache)
+        self.assertEqual((got["prs"], got["from_sha"]), ([6, 5], start))
+
+    def test_a_removed_label_reaches_the_roadmap_its_pull_request_names(self):
+        """#6 was cached for Curves; unlabelled now, its commit names Surfaces, whose history is unchanged."""
+        self.report("Curves", self.unlabelled_history())
+        cache = pathlib.Path(self.code).parent / "labels.json"
+        cached = {"Curves": {6: None}, "Surfaces": {5: None}}
+        exact = {"Curves": {}, "Surfaces": {5: None}}
+        documented = window.head_sha(self.code, "main")
+        reader = SimpleNamespace(source_commit=lambda: documented, generation="pages/test",
+                                 require_coverage=lambda paths: None, pin=lambda: {"source_commit": documented})
+        with patch.object(docs, "discover", lambda: reader), \
+                patch.object(gh, "cached_closed_prs_for_areas", lambda path, areas, **_: {a: dict(cached[a]) for a in areas}), \
+                patch.object(gh, "refresh_cached_area", lambda path, area: dict(exact[area])), \
+                patch.object(gh, "roadmap_labels", lambda numbers: {n: ["roadmap/Unknown"] if n == 8 else [] for n in numbers}):
+            got = plan.build_plan(self.roadmap, self.code, open_prs=[], ref="main", min_prs=1, label_cache=cache,
+                                  commits=[{"commit": {"committedDate": "2026-01-01T00:00:00Z"},
+                                            "messageHeadline": "progress: X (2026-01-01)"}])
+        self.assertEqual((got["roadmap"], got["prs"]), ("Surfaces", [6, 5]))
+
+    def test_a_boundary_read_stops_at_the_first_other_pull_request(self):
+        """An old citation mapped to #6 lies beyond #8; it must not hide #6's own adjacent commit."""
+        from progress.native_source import history_options_from_record
+        from progress.provenance import MigrationMap
+
+        ours = "forgejo:https://forge.example/team/Math@8"
+        mapping = MigrationMap.parse({"schema": "tauceti-progress.migration/v1", "mappings": [
+            {"from": "forgejo:https://forge.example/other/Old@9#20", "to": f"{ours}#6"}]})
+        history = {**history_options_from_record(RECORD), "migration": mapping}
+        self.commit("feat: old (#20)\n\nSource-PR: forgejo:https://forge.example/other/Old@9#20", ["TauCeti/Old.lean"])
+        self.commit(f"feat: other (#8)\n\nSource-PR: {ours}#8", ["TauCeti/Other.lean"])
+        message = f"feat: split (#6)\n\nRoadmap: Surfaces\n\nSource-PR: {ours}#6"
+        script = self.commit(message, ["scripts/tool.py"])
+        tip = self.commit(message, ["TauCeti/Surface.lean"])
+        with patch.dict(os.environ, {COMMIT_SOURCES_ENV: ""}):
+            attribution = commit_attribution.Attribution(self.code, {"Surfaces"}, tip=tip, history=history,
+                                                         roadmap_labels=lambda numbers: {n: [] for n in numbers})
+            self.assertEqual(attribution.unlabelled("Surfaces", script, tip, set()), {})
+
+    def test_a_stale_label_on_a_losing_roadmap_does_not_hide_a_pull_request_from_the_winner(self):
+        """#6 is still cached for Curves; Surfaces wins outright and its own history is unchanged."""
+        start = self.unlabelled_history()
+        self.report("Curves", start)
+        for number in (10, 11, 12):
+            self.commit(f"feat: labelled (#{number})", [f"TauCeti/L{number}.lean"])
+        cache = pathlib.Path(self.code).parent / "labels.json"
+        cached = {"Curves": {6: None}, "Surfaces": {5: None, 10: None, 11: None, 12: None}}
+        documented = window.head_sha(self.code, "main")
+        reader = SimpleNamespace(source_commit=lambda: documented, generation="pages/test",
+                                 require_coverage=lambda paths: None, pin=lambda: {"source_commit": documented})
+        refreshed = []
+
+        def refresh(path, area):
+            refreshed.append(area)
+            return {} if area == "Curves" else dict(cached[area])
+
+        with patch.object(docs, "discover", lambda: reader), \
+                patch.object(gh, "cached_closed_prs_for_areas", lambda path, areas, **_: {a: dict(cached[a]) for a in areas}), \
+                patch.object(gh, "refresh_cached_area", refresh), \
+                patch.object(gh, "roadmap_labels", lambda numbers: {n: ["roadmap/Unknown"] if n == 8 else [] for n in numbers}):
+            got = plan.build_plan(self.roadmap, self.code, open_prs=[], ref="main", min_prs=1, label_cache=cache,
+                                  commits=[{"commit": {"committedDate": "2026-01-01T00:00:00Z"},
+                                            "messageHeadline": "progress: X (2026-01-01)"}])
+        self.assertEqual((got["roadmap"], got["prs"], refreshed), ("Surfaces", [12, 11, 10, 6, 5], ["Surfaces"]))
+
+    def test_a_stale_cached_label_elsewhere_does_not_keep_a_roadmap_under_the_minimum(self):
+        """Surfaces has #5 labelled and #6 by its commit; #6 is still cached for Curves. Two are needed."""
+        self.report("Curves", self.unlabelled_history())
+        cache = pathlib.Path(self.code).parent / "labels.json"
+        cached = {"Curves": {6: None}, "Surfaces": {5: None}}
+        documented = window.head_sha(self.code, "main")
+        reader = SimpleNamespace(source_commit=lambda: documented, generation="pages/test",
+                                 require_coverage=lambda paths: None, pin=lambda: {"source_commit": documented})
+        with patch.object(docs, "discover", lambda: reader), \
+                patch.object(gh, "cached_closed_prs_for_areas", lambda path, areas, **_: {a: dict(cached[a]) for a in areas}), \
+                patch.object(gh, "refresh_cached_area", lambda path, area: dict(cached[area])), \
+                patch.object(gh, "roadmap_labels", lambda numbers: {n: ["roadmap/Unknown"] if n == 8 else [] for n in numbers}):
+            got = plan.build_plan(self.roadmap, self.code, open_prs=[], ref="main", min_prs=2, label_cache=cache,
+                                  only_area="Surfaces",
+                                  commits=[{"commit": {"committedDate": "2026-01-01T00:00:00Z"},
+                                            "messageHeadline": "progress: X (2026-01-01)"}])
+        self.assertEqual(got["prs"], [6, 5])
+
+    def test_the_forge_decides_what_a_number_classified_to_the_roadmap_is(self):
+        start = self.unlabelled_history()
+        tip = window.head_sha(self.code, "main")
+        answers = {6: None, 8: ["roadmap/surfaces"]}  # an issue; the roadmap's own label, later than a cache
+        attribution = commit_attribution.Attribution(self.code, {"Curves", "Surfaces"}, tip=tip,
+                                                     roadmap_labels=lambda numbers: {n: answers[n] for n in numbers})
+        self.assertEqual(attribution.unlabelled("Surfaces", start, tip, {5}), {8: None})
+
+    def test_a_classification_is_kept_for_the_commits_it_was_read_from(self):
+        """Curves sees only #6's empty replay, which is no roadmap work; Surfaces also sees the change."""
+        message = "feat: work (#6)\n\nRoadmap: Surfaces"
+        self.commit(message, ["TauCeti/S.lean"])
+        other = self.commit("feat: other (#8)", ["TauCeti/O.lean"])
+        subprocess.run(["git", "-C", str(self.code), "commit", "-q", "--allow-empty", "-m", message], env=self.env,
+                       check=True, capture_output=True)
+        tip = window.head_sha(self.code, "main")
+        attribution = commit_attribution.Attribution(self.code, {"Curves", "Surfaces"}, tip=tip,
+                                                     roadmap_labels=lambda numbers: {n: [] for n in numbers})
+        self.assertEqual(attribution.unlabelled("Curves", other, tip, set()), {})
+        self.assertEqual(attribution.unlabelled("Surfaces", other, tip, set()), {})
+        self.assertEqual(attribution.unlabelled("Surfaces", self.initial, tip, set()), {6: None})
+
+    def test_a_malformed_target_marker_names_no_roadmap_and_ends_no_round(self):
+        self.commit('feat: odd (#6)\n\n<!--tauceti-target:v1 {"focus":["Surfaces"]}-->', ["TauCeti/Odd.lean"])
+        tip = self.commit("feat: fine (#7)\n\nRoadmap: Surfaces", ["TauCeti/Fine.lean"])
+        attribution = commit_attribution.Attribution(self.code, {"Curves", "Surfaces"}, tip=tip,
+                                                     roadmap_labels=lambda numbers: {n: [] for n in numbers})
+        self.assertEqual(attribution.unlabelled("Surfaces", self.initial, tip, set()), {7: None})
+
+    def test_an_unlabelled_split_pull_request_is_classified_whole_on_both_sides_of_a_cursor(self):
+        message = "feat: split (#6)\n\nRoadmap: Surfaces"
+        self.commit(message, ["TauCeti/S.lean"])
+        middle = self.commit(message, ["scripts/tool.py"])
+        tip = self.commit(message, ["TauCeti/T.lean"])
+        before = window.first_parent_before(self.code, middle)
+        for start, end in ((middle, tip), (self.initial, before)):
+            attribution = commit_attribution.Attribution(self.code, {"Surfaces"}, tip=tip,
+                                                         roadmap_labels=lambda numbers: {n: [] for n in numbers})
+            # Each part alone would read as roadmap work; with its infrastructure commit it is none.
+            self.assertEqual(attribution.unlabelled("Surfaces", start, end, set()), {})
+
+    def test_carried_candidates_whose_lean_files_are_gone_are_not_live(self):
+        gone = self.commit("feat: obsolete (#1)", ["TauCeti/Gone.lean"])
+        kept = self.commit("feat: kept (#2)", ["TauCeti/Kept.lean"])
+        (self.code / "TauCeti/Gone.lean").unlink()
+        tip = self.commit("chore: remove (#3)", ["TauCeti/Other.lean"])
+        self.assertEqual(plan._surviving(self.code, tip)({1: [gone], 2: [kept]}), {2})
 
     def test_a_cited_native_id_must_be_the_report_repository_s_own(self):
         from progress.native_source import history_options_from_record

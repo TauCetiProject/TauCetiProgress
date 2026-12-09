@@ -239,8 +239,10 @@ def test_a_labelled_citation_only_pr_behind_the_cursor_is_carriable():
 def test_an_unlabelled_or_reported_pr_is_not_carriable():
     assert section_prs_for([4, 2], labelled=[4])[1]["carriable"] == []
     assert section_prs_for([4, 2], labelled=[2, 4], reported=(1, 2, 3))[1]["carriable"] == []
-    # A numbered subject was always visible, so its PR is never carried.
-    assert section_prs_for([4, 3], labelled=[3, 4], reported=(1,))[1]["carriable"] == []
+
+
+def test_a_labelled_pr_with_a_numbered_subject_that_no_section_lists_is_carriable():
+    assert section_prs_for([4, 3], labelled=[3, 4], reported=(1,))[1]["carriable"] == [3]
 
 
 def test_a_failed_label_read_is_a_crash_not_a_refusal():

@@ -89,6 +89,7 @@ class RetryClassification(unittest.TestCase):
             ("fork discovery", lambda: forks.discover(gh.gh, "one/Project")),
             ("roadmap commits", gh.recent_roadmap_commits),
             ("PR details", lambda: gh.pr_details([12])),
+            ("roadmap labels", lambda: gh.roadmap_labels([12])),
             ("open progress PRs", gh.open_progress_prs),
             ("push permission on repo named graphql", lambda: apply.push_target(pathlib.Path("/unused"), repo="one/graphql")),
         ]
@@ -98,6 +99,16 @@ class RetryClassification(unittest.TestCase):
                     build()
                 transport.assert_called_once()
                 self.assertTrue(gh.readonly(transport.call_args.args[0]), transport.call_args.args[0])
+
+    def test_roadmap_labels_tell_an_issue_from_a_pull_request_bors_closed_unmerged(self):
+        rows = {6: '{"pull": true, "names": ["roadmap/Surfaces", "bors-staging"]}', 7: '{"pull": true, "names": []}',
+                42: '{"pull": false, "names": []}'}
+        with patch.object(gh, "gh", side_effect=lambda args, **_: rows[int(args[1].rsplit("/", 1)[1])]):
+            self.assertEqual(gh.roadmap_labels([6, 7, 42]), {6: ["roadmap/Surfaces"], 7: [], 42: None})
+        for unavailable in ("", "{}", '{"pull": null, "names": []}', '{"pull": true, "names": [3]}'):
+            with self.subTest(response=unavailable), patch.object(gh, "gh", return_value=unavailable), \
+                    self.assertRaises(gh.GhError):
+                gh.roadmap_labels([6])
 
     def test_known_graphql_partial_errors_still_raise(self):
         with patch.object(gh.subprocess, "run") as native:
