@@ -34,7 +34,7 @@ import pathlib
 import re
 import subprocess
 
-from . import files, gh, layers as layers_mod, publication_input, window
+from . import files, gh, layers as layers_mod, publication_input, summary as summary_mod, window
 
 BRANCH_PREFIX = "progress/"
 # Recorded in the PR body so a reader (and the merge gate) can tell which TauCetiProgress produced
@@ -407,16 +407,40 @@ def render_update(plan, status_body, section_body, old_status, old_progress):
     status_text = files.render_status(
         area, plan["to_sha"], plan.get("to_date") or "", prose, coverage, sub_coverage
     )
+    # The section body may end with a ```summary block, the Zulip summary the plan asks for when
+    # one is due. The summary is the report's passenger: when it is missing or fails its checks,
+    # the report is published without it, and the next report is due one in its place.
+    try:
+        section_body, summary_body = summary_mod.split_block(section_body)
+    except files.SummaryError as exc:
+        print(f"publishing without the Zulip summary: {exc}")
+        section_body, summary_body = summary_mod.BLOCK_OPEN_RE.split(section_body, 1)[0], None
+    if summary_body is not None and not plan.get("summary"):
+        print("the section body ends with a ```summary block but the plan asks for none; dropping it")
+        summary_body = None
+    elif summary_body is None and plan.get("summary"):
+        print("the plan asks for a Zulip summary and the section body has no ```summary block; "
+              "publishing without one")
     section = files.render_section(
         area, plan["from_sha"], plan["to_sha"], plan["prs"], window_label, section_body
     )
     base_progress = old_progress if old_progress is not None else files.new_progress_file(area)
-    progress_text = base_progress + section
 
-    header = files.validate_update(
-        area, old_status, status_text, base_progress, progress_text,
-        expect_from_sha=plan["from_sha"],
-    )
+    def validated(summary):
+        progress_text = base_progress + section + summary
+        return progress_text, files.validate_update(
+            area, old_status, status_text, base_progress, progress_text,
+            expect_from_sha=plan["from_sha"],
+        )
+
+    if summary_body is not None:
+        try:
+            progress_text, header = validated(summary_mod.render(plan, base_progress, summary_body))
+        except files.SummaryError as exc:
+            print(f"publishing without the Zulip summary: {exc}")
+        else:
+            return status_text, progress_text, header
+    progress_text, header = validated("")
     return status_text, progress_text, header
 
 

@@ -8,7 +8,7 @@ Subcommands, in the order a round uses them:
     prompt    print a writing prompt for the worker to fill in and hand to a model
     check     hold the model's two bodies to the prompt and the facts. exit 1 on a finding.
     apply     write the files and open the PR (resumable)
-    announce  post a new section to Zulip (idempotent)
+    announce  post a new section, or the summary it ends with, to Zulip (idempotent)
 
 Exit codes follow the worker's convention: 0 did something, 75 (`EX_NOPROGRESS`) nothing to do,
 76 documentation changed or a pinned bundle needs fresh source selection (retry plan/facts),
@@ -242,6 +242,8 @@ def cmd_announce(args):
         channel=args.channel,
         roadmap_parent=args.roadmap_parent,
         dry_run=args.dry_run,
+        summaries=args.summaries,
+        roadmap_dir=args.roadmap_dir,
     )
 
 
@@ -321,7 +323,12 @@ def build_parser():
     n = sub.add_parser("announce", help="post a section to Zulip")
     n.add_argument("--section", required=True, help="file holding the rendered section")
     n.add_argument("--channel", default=None)
-    n.add_argument("--topic", default=None)
+    n.add_argument("--topic", default=None,
+                   help="the topic; with --summaries, the one for a roadmap whose arXiv class cannot be read")
+    n.add_argument("--summaries", action="store_true",
+                   help="post only the summary the section ends with, to its roadmap's arXiv topic")
+    n.add_argument("--roadmap-dir", default=None,
+                   help="with --summaries, the roadmap checkout holding each roadmap's metadata.toml")
     n.add_argument(
         "--roadmap-parent",
         choices=(os.environ.get("TAUCETI_ROADMAP_DIR", "TauCetiRoadmap"), os.environ.get("TAUCETI_COMPLETED_DIR", "Completed")),

@@ -3,8 +3,9 @@
 `apply` refuses a report whose files are malformed. This holds a well-formed one to what the writing
 prompt asks and to the material the model was given:
 
-* **The prompt's limits.** 750 and 300 words, three paragraphs, the two fixed `##` headings. `files`
-  enforces only the hard ceilings of 900 and 450 words.
+* **The prompt's limits.** 750 and 300 words, three paragraphs, the two fixed `##` headings, and a
+  summary of at most 2000 characters in three paragraphs when the plan asks for one. `files`
+  enforces only the hard ceilings of 900 and 450 words and 2400 characters.
 * **Links the model built.** Every documentation URL must be copied from the facts file, its tree
   index, or the roadmap's previous STATUS.md or PROGRESS.md.
 * **Links that died.** A URL carried over from an old STATUS.md can name a declaration that has since
@@ -22,7 +23,7 @@ import re
 import urllib.parse
 
 from . import apply as apply_mod
-from . import files, layers as layers_mod
+from . import files, layers as layers_mod, summary as summary_mod
 from .docs import DOCS_BASE
 
 # The limits `prompts/progress.md` states, stricter than the ceilings in `files`.
@@ -30,6 +31,8 @@ STATUS_WORDS = 750
 SECTION_WORDS = 300
 SECTION_PARAGRAPHS = 3
 STATUS_HEADINGS = ["## Where this roadmap stands", "## The frontier"]
+SUMMARY_CHARS = 2000
+SUMMARY_PARAGRAPHS = 3
 
 URL_RE = re.compile(r"https?://[^\s<>()\[\]\"`]*[^\s<>()\[\]\"`.,;:!?]")
 # An explicit destination -- an autolink or `<...>`, an inline link's, or a reference definition's --
@@ -176,14 +179,18 @@ def run_checks(plan, facts, status_body, section_body, old_status, old_progress,
     facts file, which the model was given as well."""
     failures, warnings, info = [], [], []
     try:
-        status_text, _progress_text, _header = apply_mod.render_update(
+        status_text, _progress_text, header = apply_mod.render_update(
             plan, status_body, section_body, old_status, old_progress)
     except files.FormatError as exc:
         return [f"the report does not render: {exc}"], warnings, info
 
     prose, _block = layers_mod.split_block(status_body)
-    status_words, section_words = len(prose.split()), len(section_body.split())
-    paragraphs = len([p for p in re.split(r"\n\s*\n", section_body.strip()) if p.strip()])
+    try:
+        section_prose, summary = summary_mod.split_block(section_body)
+    except files.SummaryError as exc:
+        return [f"the summary does not render: {exc}"], warnings, info
+    status_words, section_words = len(prose.split()), len(section_prose.split())
+    paragraphs = len([p for p in re.split(r"\n\s*\n", section_prose.strip()) if p.strip()])
     info.append(f"status prose: {status_words} words (at most {STATUS_WORDS})")
     info.append(f"section: {section_words} words in {paragraphs} paragraph(s) "
                 f"(at most {SECTION_WORDS} in {SECTION_PARAGRAPHS})")
@@ -193,6 +200,22 @@ def run_checks(plan, facts, status_body, section_body, old_status, old_progress,
         failures.append(f"the section is {section_words} words; the limit is {SECTION_WORDS}")
     if paragraphs > SECTION_PARAGRAPHS:
         failures.append(f"the section has {paragraphs} paragraphs; the limit is {SECTION_PARAGRAPHS}")
+    if plan.get("summary") and summary is None:
+        failures.append("the plan asks for a Zulip summary; end the section body with a ```summary block")
+    elif summary is not None and not plan.get("summary"):
+        failures.append("the plan asks for no Zulip summary; remove the ```summary block")
+    elif summary is not None:
+        shown = files.visible_length(summary)
+        summary_paragraphs = len([p for p in re.split(r"\n\s*\n", summary.strip()) if p.strip()])
+        info.append(f"summary: {shown} characters on screen in {summary_paragraphs} paragraph(s) "
+                    f"(at most {SUMMARY_CHARS} in {SUMMARY_PARAGRAPHS})")
+        if shown > SUMMARY_CHARS:
+            failures.append(f"the summary reads as {shown} characters; the limit is {SUMMARY_CHARS}")
+        if summary_paragraphs > SUMMARY_PARAGRAPHS:
+            failures.append(f"the summary has {summary_paragraphs} paragraphs; the limit is {SUMMARY_PARAGRAPHS}")
+        if "summary" not in header:
+            failures.append("the summary fails the merge gate's checks and would be left out; "
+                            "the line saying why is above")
     headings = [h.strip() for h in re.findall(r"^## .*$", prose, re.M)]
     if headings != STATUS_HEADINGS:
         failures.append(f"the status prose's `##` headings are {headings}; they must be exactly {STATUS_HEADINGS}")

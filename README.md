@@ -11,7 +11,9 @@ Each roadmap directory in
 - **`PROGRESS.md`** — an append-only log. Each section covers one window of merged PRs as a few
   holistic paragraphs, emphasising named theorems rather than listing every PR.
 
-New `PROGRESS.md` sections are announced in the **Tau Ceti > Progress logs** Zulip topic.
+Zulip hears about a roadmap at most once a week. When its unannounced sections come to 20 merged
+pull requests and seven days have passed, the next section ends with a short summary of all of them,
+and that is what is posted ([Zulip summaries](#zulip-summaries)).
 
 ## Why this repo exists
 
@@ -33,7 +35,7 @@ tauceti-progress plan   --roadmap-dir DIR pick the roadmap and the PR window
 tauceti-progress facts  --plan FILE       what declarations actually landed in the window
 tauceti-progress check  --plan FILE ...   hold the model's two bodies to the prompt and the facts
 tauceti-progress apply  --plan FILE ...   write the files, open the PR (resumable)
-tauceti-progress announce --section FILE  post a new section to Zulip (idempotent)
+tauceti-progress announce --section FILE  post a new section, or its summary, to Zulip (idempotent)
 ```
 
 `due` is the only one that runs often; it exits 75 ("no progress") when nothing is due, matching
@@ -82,7 +84,8 @@ bound source, which it refuses.
 
 `check --plan FILE --facts FILE --status-body FILE --section-body FILE --roadmap-dir DIR` renders
 the report as `apply` would, without committing anything, and then holds it to what the prompt asks:
-750 and 300 words, three paragraphs, the two status headings. It refuses a documentation link that
+750 and 300 words, three paragraphs, the two status headings, and, when the plan asks for one, a
+summary of at most 2000 characters on screen in three paragraphs. It refuses a documentation link that
 was not copied from the facts or the previous report, one whose declaration is not in the plan's
 pinned documentation facts, a layer the previous report assessed that is now `unassessed` against
 the same README, a report that assesses no layer, and a bare URL whose final `?` or `!` the
@@ -331,6 +334,42 @@ for the RepresentationTheory children too, all at once, at the umbrella's next r
 the site reads sub-roadmap headers by then. Each entry can be deleted from the transcription file
 once its roadmap's report carries a header.
 
+## Zulip summaries
+
+Reports land several times a week, which the website and the coverage tracking want, but one Zulip
+message per report is more than people read. So Zulip gets summaries. `plan` asks for one, as the
+plan's `summary` entry, when the roadmap's sections since its previous summary, this report's
+included, cover at least 20 pull requests (`summary.MIN_PRS`) and at least seven days
+(`summary.MIN_DAYS`) have passed since that summary's date. A roadmap that has never had one counts
+from its first section whose window ended on or after `summary.FIRST_SUMMARY_SINCE`, the day the
+announcer stopped posting every section. A summary rides on a report, so a roadmap that has gathered
+the pull requests posts nothing until its next report lands.
+
+The writing model ends the section body with a ```` ```summary ```` block, at most 2000 characters as
+it reads on screen, covering the whole span. `apply` turns it into a block after the section:
+
+```
+<!--tauceti-summary:v1 {"date":"2026-12-21","from_sha":"…","roadmap":"PDE","to_sha":"…"}-->
+### Summary: 34 pull requests in 5 reports, 2026-12-14 to 2026-12-21
+
+The summary.
+```
+
+`from_sha` is where the previous summary ended, or for a roadmap's first a section boundary;
+`to_sha` is where its section ends; `date` is the day it was written, from which the next is
+counted. The gate checks that the block continues the previous summary and ends with its section,
+that the heading's counts are those of the sections it spans, that the date is not in the future,
+and that the prose stays under a 2400-character ceiling and obeys the section's prose rules. It
+does not check that a summary was due: a report carries one at most, so the per-report rate limit
+bounds summaries as it bounds sections. A report whose summary fails these checks, or that lacks
+the block the plan asked for, is published without one, and the next report is due one instead.
+
+The log is therefore the record of what Zulip has been sent, and the planner needs nothing from
+Zulip. `announce --summaries` posts the summary of each newly landed section, to the topic named by
+the arXiv class in the roadmap's `metadata.toml` (`math.NT` gives **Number theory**), with the
+heading's counts and dates as its lead and the id line `progress-summary-id:<Area>-<from7>-<to7>`.
+Without `--summaries` it posts every section, as before, leaving any summary out.
+
 ## Section assessments
 
 A roadmap directory may also carry **`ASSESSMENTS.md`**, an append-only file of section
@@ -460,9 +499,9 @@ mechanically-extracted declaration names rather than author prose, PR bodies are
 size-capped, reserved `tauceti-*:v1` markers are rejected in model output, and Zulip mentions are
 defused. Read these two files as a machine's summary, not as reviewed roadmap content.
 
-**The blast radius is two markdown files AND a Zulip message.** Every merged section is posted to
-**Tau Ceti > Progress logs** automatically, so accepted prose reaches an audience outside the
-repository. The post is treated as data -- mentions and bare `#123` linkifiers are defused, the
+**The blast radius is two markdown files AND a Zulip message.** The summary a merged section ends
+with is posted to Zulip automatically (every merged section, for a caller without `summaries`), so
+accepted prose reaches an audience outside the repository. The post is treated as data -- mentions and bare `#123` linkifiers are defused, the
 message is size-capped, it links both the appended log and the current roadmap status, and it is
 idempotent on a stable per-window id -- but it is a second sink and the threat model has to say so.
 

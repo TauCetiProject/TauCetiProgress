@@ -31,7 +31,7 @@ import pathlib
 import re
 import sys
 
-from . import files, gh, imports, layers as layers_mod, window
+from . import files, gh, imports, layers as layers_mod, summary as summary_mod, window
 from .gate import MIN_REPORT_INTERVAL_HOURS
 from .window import CODE_REF
 
@@ -1045,6 +1045,10 @@ def build_plan(
     if source:
         source.content.revalidate()
         source.roadmap.revalidate()
+    from_date = window.commit_date(code_dir, best["from_sha"])
+    to_date = window.commit_date(code_dir, to_sha)
+    summary = summary_mod.plan_summary(
+        best["progress_text"], best["from_sha"], best["prs"], from_date, to_date, now.date())
     return {
         **({"source": source.record()} if source else {}),
         "documentation": docs.pin(),
@@ -1067,8 +1071,9 @@ def build_plan(
         "skipped": skipped,
         "status_path": f"{best['rel_dir']}/{STATUS_NAME}",
         "progress_path": f"{best['rel_dir']}/{PROGRESS_NAME}",
-        "from_date": window.commit_date(code_dir, best["from_sha"]),
-        "to_date": window.commit_date(code_dir, to_sha),
+        "from_date": from_date,
+        "to_date": to_date,
+        **({"summary": summary} if summary else {}),
         "runner_up": [
             {"area": c["area"], "prs": len(c["prs"])} for c in ranked[1:4]
         ],

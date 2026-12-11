@@ -1,6 +1,7 @@
 name: progress-announce
 
-# Post a newly-merged PROGRESS.md section to Zulip.
+# Post a newly-merged PROGRESS.md section to Zulip, or with `summaries` only the summary a section
+# ends with, to the topic its roadmap's arXiv class names.
 #
 # Separate from the merge workflow on purpose, for two reasons:
 #
@@ -40,9 +41,15 @@ on:
         default: Tau Ceti
         type: string
       topic:
+        description: The topic; with `summaries`, the one for a roadmap whose arXiv class cannot be read.
         required: false
         default: Progress logs
         type: string
+      summaries:
+        description: Post only the summaries sections end with, each to its roadmap's arXiv topic.
+        required: false
+        default: false
+        type: boolean
     secrets:
       ZULIP_EMAIL:
         required: true
@@ -151,10 +158,13 @@ jobs:
           ZULIP_SITE: ${{ secrets.ZULIP_SITE }}
           CHANNEL: ${{ inputs.channel }}
           TOPIC: ${{ inputs.topic }}
+          SUMMARIES: ${{ inputs.summaries }}
         run: |
           set -euo pipefail
+          mode=()
+          if [ "$SUMMARIES" = true ]; then mode=(--summaries --roadmap-dir roadmap); fi
           while IFS= read -r -d '' f; do
             parent=$(basename "$(dirname "$f")")
             python3 -c 'import sys; sys.path.insert(0, "announcer"); from progress.cli import main; sys.exit(main())' \
-              announce --section "$f" --roadmap-parent "$parent" --channel "$CHANNEL" --topic "$TOPIC"
+              announce --section "$f" --roadmap-parent "$parent" --channel "$CHANNEL" --topic "$TOPIC" "${mode[@]}"
           done < <(find sections -type f -name '*.md' -print0)
