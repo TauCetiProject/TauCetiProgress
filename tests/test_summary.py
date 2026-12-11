@@ -174,6 +174,50 @@ def test_the_gate_refuses_a_summary_dated_in_the_future():
            "after today")
 
 
+def test_the_gate_refuses_a_decoy_first_heading():
+    old = log(section(0, [1]))
+    real = block(0, 2, 2, 2)
+    header_line, heading, rest = real.lstrip("\n").split("\n", 2)
+    decoy = f"\n{header_line}\n### Summary: @**all** look here\n}}-->\n{heading}\n{rest}"
+    raises(SummaryError, lambda: validate(old, section(1, [2]) + decoy, 2), "header on one line")
+    same_line = f"\n{header_line[:-3]}decoy}}-->\n{heading}\n{rest}"
+    raises(SummaryError, lambda: validate(old, section(1, [2]) + same_line, 2))
+
+
+def test_the_gate_takes_the_header_only_in_its_canonical_form():
+    old = log(section(0, [1]))
+    real = block(0, 2, 2, 2)
+    header_line, heading, rest = real.lstrip("\n").split("\n", 2)
+    for spaced in (header_line.replace(",", ",\n"), header_line.replace(",", ", "),
+                   header_line.replace("{", "{" + " " * 100000)):
+        raises(SummaryError, lambda s=spaced: validate(old, section(1, [2]) + f"\n{s}\n{heading}\n{rest}", 2))
+    raises(SummaryError, lambda: validate(old, section(1, [2]) + real.replace("2 reports", "2 report"), 2),
+           "heading is not in its canonical form")
+
+
+def test_the_whole_block_is_bounded_before_it_is_read():
+    old = log(section(0, [1]))
+    padded = block(0, 2, 2, 2).replace("{", "{" + " " * 4_000_000, 1)
+    raises(SummaryError, lambda: validate(old, section(1, [2]) + padded, 2), "the summary block is")
+    brackets = block(0, 2, 2, 2, body=SUMMARY + "\n\n" + "[" * (files.MAX_SUMMARY_BYTES + 10))
+    raises(SummaryError, lambda: validate(old, section(1, [2]) + brackets, 2), "the summary is")
+    near = files.MAX_SUMMARY_BLOCK_BYTES - len(block(0, 2, 2, 2, body="").encode()) - 10
+    assert near > files.MAX_SUMMARY_BYTES  # the body's own cap is the tighter one
+    raises(SummaryError, lambda: files.parse_summary_block(block(0, 2, 2, 2, body="x" * (near + 20))),
+           "the summary block is")
+
+
+def test_every_accepted_block_reads_the_same_in_the_announcer():
+    old = log(section(0, [1, 2]), section(1, [3]))
+    for added in (section(2, [4, 5]) + block(0, 3, 5, 3), section(2, [4]) + block(2, 3, 1, 1),
+                  section(2, [4, 5]) + block(1, 3, 3, 2, d0="2026-11-30", d1="2026-12-31")):
+        header = validate(old, added, 3)["summary"]
+        heading = next(line for line in added.splitlines() if line.startswith("### Summary: "))
+        found = announce.split_summary_block(added)
+        assert found is not None and found[0] == header, found
+        assert "### Summary: " + found[1] == heading and found[2] == SUMMARY, found
+
+
 # ----- when the planner asks for one ------------------------------------------------------------
 
 TODAY = datetime.date(2026, 12, 20)
@@ -234,6 +278,19 @@ def test_an_unreadable_summary_in_the_log_asks_for_none():
     text = log(section(0, list(range(1, 40)), "2026-12-15", "2026-12-16"),
                '\n<!--tauceti-summary:v1 {"roadmap":"PDE"}-->\n')
     assert plan_summary(text, 1, [40]) is None
+
+
+def test_the_switch_is_asked_for_only_when_the_log_has_no_parsed_summary():
+    mention = PROSE + " The marker tauceti-summary:v1 names the summaries."
+    text = log(section(0, list(range(1, 11)), "2026-12-01", "2026-12-05", body=mention),
+               section(1, list(range(11, 30)), "2026-12-12", "2026-12-13"))
+    entry = plan_summary(text, 2, [30], announced=lambda: SHAS[1])
+    assert entry["from_sha"] == SHAS[1] and entry["prs"] == 20, entry
+    asked = []
+    later = log(section(0, [1], "2026-12-01", "2026-12-01"), block(0, 1, 1, 1, date="2026-12-01"),
+                section(1, list(range(2, 30)), "2026-12-12", "2026-12-13"))
+    assert plan_summary(later, 2, [30], announced=lambda: asked.append(1))["from_sha"] == SHAS[1]
+    assert asked == []
 
 
 # ----- the switch, read from the roadmap repository's history --------------------------------------
@@ -303,6 +360,25 @@ def test_the_first_summary_starts_after_the_log_at_the_cutover():
         assert entry["sections"] == 1 and entry["prs"] == 20, entry
 
 
+def test_a_roadmap_archived_since_the_switch_keeps_its_cursor():
+    with tempfile.TemporaryDirectory() as tmp:
+        repo, _shas = roadmap_history(pathlib.Path(tmp))
+        moved = f"Completed/{AREA}/PROGRESS.md"
+        current = (repo / PDE_LOG).read_text()
+        (repo / "Completed").mkdir()
+        git(repo, "mv", f"TauCetiRoadmap/{AREA}", f"Completed/{AREA}")
+        git(repo, "commit", "-q", "-m", "archive")
+        assert summary.announced_to(repo, moved, current=current) == SHAS[1]
+        entry = plan_summary(current, 2, [30], announced=summary.announced_to(repo, moved, current=current))
+        assert entry["sections"] == 1 and entry["prs"] == 20, entry
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            assert summary.announced_to(repo, moved, current=log(section(5, [1]))) is None
+        assert "is not where" in err.getvalue(), err.getvalue()
+        assert summary.former_paths(moved) == [PDE_LOG, f"{AREA}/PROGRESS.md"]
+        assert summary.former_paths(PDE_LOG) == [moved]
+
+
 def test_a_history_that_cannot_show_the_switch_plans_no_summary():
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
@@ -370,7 +446,7 @@ def test_apply_publishes_without_a_summary_that_fails():
 
 def test_the_gate_holds_an_oversized_summary_to_its_own_checks():
     added = section(1, [2, 3]) + block(0, 2, 3, 2, body="word " * 6600)
-    raises(SummaryError, lambda: validate(OLD_LOG, added, 2), "reads as")
+    raises(SummaryError, lambda: validate(OLD_LOG, added, 2), "the summary block is")
 
 
 def test_apply_publishes_without_an_oversized_summary():
@@ -437,6 +513,13 @@ def test_check_holds_the_summary_to_the_prompt():
     assert any(f"the limit is {check.SUMMARY_CHARS}" in line for line in fails), fails
 
 
+def test_check_bounds_the_summary_before_measuring_it():
+    brackets = "[" * (files.MAX_SUMMARY_BYTES + 10)
+    fails, _warns, info = checked(plan(), PROSE + "\n\n```summary\n" + brackets + "\n```\n")
+    assert any(f"the cap is {files.MAX_SUMMARY_BYTES}" in line for line in fails), fails
+    assert not any(line.startswith("summary:") for line in info), info
+
+
 def test_check_counts_the_section_without_its_summary():
     body = "word " * (check.SECTION_WORDS - 10) + "\n\n```summary\n" + SUMMARY + "\n```\n"
     fails, _warns, _info = checked(plan(), body)
@@ -493,6 +576,13 @@ def test_summary_mode_posts_nothing_for_a_report_without_one():
 def test_summary_mode_falls_back_to_the_topic_input():
     rc, out = announce_dry(appended(), summaries=True, metadata=False)
     assert rc == 0 and "::warning" in out and "> Unclassified as" in out, out
+
+
+def test_a_topic_that_is_not_a_string_falls_back():
+    for value in ('["math.NT"]', '{ code = "math.NT" }', "7"):
+        with tempfile.TemporaryDirectory() as tmp:
+            (pathlib.Path(tmp) / "metadata.toml").write_text(f"topic = {value}\n")
+            raises(FormatError, lambda: summary.arxiv_topic(tmp), "is not an arXiv math class")
 
 
 def test_every_arxiv_class_has_a_topic_name():

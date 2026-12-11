@@ -61,17 +61,14 @@ def split_section(text):
 def split_summary_block(text):
     """`(header, lead, prose)` for the summary the appended `text` ends with, or None without one.
 
-    `lead` is the block's heading without its `### Summary: `, the counts and dates the gate
-    checked against the log.
+    `lead` is rebuilt from the counts and dates of the block's heading, which the gate checked
+    against the log; the block is read by the gate's own parser (`files.parse_summary_block`).
     """
     _report, block = files.split_summary(text)
     if block is None:
         return None
-    (header,) = files.parse_summaries(block)
-    m = re.match(r"\n?<!--[^\n]*-->\n### Summary: ([^\n]*)\n", block)
-    if not m:
-        raise files.FormatError("the summary block has no '### Summary:' heading")
-    return header, m.group(1), block[m.end():].strip()
+    header, _counts, lead, prose = files.parse_summary_block(block)
+    return header, lead, prose.strip()
 
 
 def roadmap_file_url(area, filename, parent=os.environ.get("TAUCETI_ROADMAP_DIR", "TauCetiRoadmap")):

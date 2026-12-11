@@ -204,6 +204,10 @@ def run_checks(plan, facts, status_body, section_body, old_status, old_progress,
         failures.append("the plan asks for a Zulip summary; end the section body with a ```summary block")
     elif summary is not None and not plan.get("summary"):
         failures.append("the plan asks for no Zulip summary; remove the ```summary block")
+    elif summary is not None and len(summary.encode("utf-8")) > files.MAX_SUMMARY_BYTES:
+        # Before `visible_length`, which is slow on long runs of unmatched brackets.
+        failures.append(f"the summary is {len(summary.encode('utf-8'))} bytes; "
+                        f"the cap is {files.MAX_SUMMARY_BYTES}")
     elif summary is not None:
         shown = files.visible_length(summary)
         summary_paragraphs = len([p for p in re.split(r"\n\s*\n", summary.strip()) if p.strip()])

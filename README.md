@@ -343,8 +343,9 @@ included, cover at least 20 pull requests (`summary.MIN_PRS`) and at least seven
 (`summary.MIN_DAYS`) have passed since that summary's date. A roadmap that has never had one counts
 from the sections that landed after the cutover: the first commit on the roadmap repository's `main`
 at which its `progress-announce.yml` sets `summaries: true`. The announcer posted the sections before
-it one by one. Until that commit exists, or when the roadmap checkout is shallow, `plan` asks for no
-summary. A summary rides on a report, so a roadmap that has gathered the pull requests posts nothing
+it one by one. A roadmap moved to or from `Completed/` since then keeps the cursor its log had at the
+old path, provided that log is a prefix of the current one. Until that commit exists, or when the
+roadmap checkout is shallow, `plan` asks for no summary. A summary rides on a report, so a roadmap that has gathered the pull requests posts nothing
 until its next report lands.
 
 The writing model ends the section body with a ```` ```summary ```` block, at most 2000 characters as
@@ -359,8 +360,10 @@ The summary.
 
 `from_sha` is where the previous summary ended, or for a roadmap's first a section boundary;
 `to_sha` is where its section ends; `date` is the day it was written, from which the next is
-counted. The gate checks that the block continues the previous summary and ends with its section,
-that the heading's counts are those of the sections it spans, that the date is not in the future,
+counted. The header is on one line exactly as `apply` writes it, and the heading follows at once;
+the whole block is capped at 6500 bytes before anything else reads it, and its prose at 6000. The
+gate and `announce` read it with one parser (`files.parse_summary_block`). The gate checks that the
+block continues the previous summary and ends with its section, that the heading's counts are those of the sections it spans, that the date is not in the future,
 and that the prose stays under a 2400-character ceiling and obeys the section's prose rules. It
 does not check that a summary was due: a report carries one at most, so the per-report rate limit
 bounds summaries as it bounds sections. A report whose summary fails these checks, or that lacks

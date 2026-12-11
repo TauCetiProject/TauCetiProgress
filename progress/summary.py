@@ -15,6 +15,7 @@ until it has happened.
 """
 
 import datetime
+import os
 import pathlib
 import re
 import sys
@@ -27,6 +28,9 @@ MIN_DAYS = 7
 # The roadmap repository's caller of `announce.yml`, at the path the template in
 # `roadmap-workflows/` is installed to.
 ANNOUNCER = ".github/workflows/progress-announce.yml"
+# The roadmap repository's two parents of roadmap directories, as `plan` names them.
+AREAS_DIR = os.environ.get("TAUCETI_ROADMAP_DIR", "TauCetiRoadmap")
+COMPLETED_DIR = os.environ.get("TAUCETI_COMPLETED_DIR", "Completed")
 SUMMARIES_ON_RE = re.compile(r"^[ \t]*summaries:[ \t]*true[ \t]*(?:#.*)?$", re.M)
 
 # arXiv's names for its `math` classes, in sentence case. TauCetiRoadmap's
@@ -77,7 +81,7 @@ def plan_summary(progress_text, from_sha, prs, from_date, to_date, today, announ
 
     `progress_text` is the roadmap's log before this report, `from_date` and `to_date` the window's,
     `today` the planner's date. `announced` is `announced_to`'s answer, which only a log without a
-    summary needs. The entry says where the summary starts, how many of the log's sections it covers
+    summary needs, or a function returning it, called only then. The entry says where the summary starts, how many of the log's sections it covers
     besides this report's, and the day it is written.
     """
     text = progress_text or ""
@@ -95,7 +99,7 @@ def plan_summary(progress_text, from_sha, prs, from_date, to_date, today, announ
         span = files.summary_span(sections, start)
         if span is None:
             return None
-    elif announced is None:
+    elif (announced := announced() if callable(announced) else announced) is None:
         return None
     elif announced:
         start = announced
@@ -141,18 +145,41 @@ def cutover(roadmap_dir, ref=None):
     return None
 
 
-def announced_to(roadmap_dir, path, ref=None):
+def former_paths(path):
+    """Where the file at `path` stood before its roadmap was archived to `COMPLETED_DIR` or brought
+    back from it: the same name under the other parent."""
+    parent, _, rest = path.partition("/")
+    if parent == COMPLETED_DIR:
+        return [f"{AREAS_DIR}/{rest}", rest]
+    if parent == AREAS_DIR:
+        return [f"{COMPLETED_DIR}/{rest}"]
+    return [f"{COMPLETED_DIR}/{path}"]
+
+
+def announced_to(roadmap_dir, path, ref=None, current=None):
     """The cursor after which a roadmap's first summary starts: the `to_sha` of the last section
     its log, at `path` under `roadmap_dir`, held at the `cutover`; `""` when it held none; None
     before the cutover or when the history cannot say.
+
+    A roadmap archived (or restored) since the cutover had its log at a `former_paths` location
+    then. That log counts when it is a prefix of `current`, the log now; one that is not belongs to
+    some other history, and nothing is planned.
     """
     try:
         sha = cutover(roadmap_dir, ref)
         if sha is None:
             return None
-        if not window.git(["ls-tree", "--name-only", sha, "--", path], roadmap_dir).strip():
+        for candidate in [path, *former_paths(path)]:
+            if window.git(["ls-tree", "--name-only", sha, "--", candidate], roadmap_dir).strip():
+                break
+        else:
             return ""
-        sections = files.parse_sections(window.git(["show", f"{sha}:./{path}"], roadmap_dir))
+        text = window.git(["show", f"{sha}:./{candidate}"], roadmap_dir)
+        if candidate != path and not (current or "").startswith(text):
+            print(f"no Zulip summary planned: {candidate} at the switch is not where {path} began",
+                  file=sys.stderr)
+            return None
+        sections = files.parse_sections(text)
     except (window.GitError, files.FormatError) as exc:
         print(f"no Zulip summary planned: {exc}", file=sys.stderr)
         return None
@@ -214,6 +241,6 @@ def arxiv_topic(area_dir):
         code = tomllib.loads(path.read_text(encoding="utf-8")).get("topic")
     except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
         raise files.FormatError(f"{path}: {exc}") from exc
-    if code not in ARXIV_TOPICS:
+    if not isinstance(code, str) or code not in ARXIV_TOPICS:
         raise files.FormatError(f"{path}: topic {code!r} is not an arXiv math class")
     return ARXIV_TOPICS[code]

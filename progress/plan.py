@@ -1047,13 +1047,10 @@ def build_plan(
         source.roadmap.revalidate()
     from_date = window.commit_date(code_dir, best["from_sha"])
     to_date = window.commit_date(code_dir, to_sha)
-    announced = None
-    if files.SUMMARY_MARKER not in (best["progress_text"] or ""):
-        announced = summary_mod.announced_to(
-            roadmap_dir, f"{best['rel_dir']}/{PROGRESS_NAME}", roadmap_ref)
     summary = summary_mod.plan_summary(
         best["progress_text"], best["from_sha"], best["prs"], from_date, to_date, now.date(),
-        announced=announced)
+        announced=lambda: summary_mod.announced_to(
+            roadmap_dir, f"{best['rel_dir']}/{PROGRESS_NAME}", roadmap_ref, best["progress_text"]))
     return {
         **({"source": source.record()} if source else {}),
         "documentation": docs.pin(),

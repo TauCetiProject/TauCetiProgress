@@ -76,6 +76,9 @@ MAX_SECTION_WORDS = 450
 # a summary plus the announcer's lead and footer stays inside Zulip's 10000-character message.
 MAX_SUMMARY_CHARS = 2400
 MAX_SUMMARY_BYTES = 6000
+# The whole block, header and heading included, checked before anything else reads it: the header's
+# canonical JSON and the heading take under 300 bytes.
+MAX_SUMMARY_BLOCK_BYTES = MAX_SUMMARY_BYTES + 500
 
 # Markdown that renders as nothing. An unclosed `<!--` swallows everything after it, so a body could
 # clear the prose floor while displaying no report at all -- and the same comment hides the footer of
@@ -549,10 +552,12 @@ _SECTION_DATES_RE = re.compile(
     r"^## [A-Za-z0-9]+: (\d{4}-\d{2}-\d{2}) to (\d{4}-\d{2}-\d{2}) \(`([0-9a-f]{7})` to `([0-9a-f]{7})`\)$",
     re.M,
 )
+# The header on one line, in the canonical form `render_summary` writes, then the heading at once.
+# `parse_summary_block` requires the JSON to be exactly what `render_summary` would write for it, so
+# the match cannot run on past the header's own `-->` to a later one.
 _SUMMARY_SHAPE_RE = re.compile(
-    rf"\A\n?<!--{re.escape(SUMMARY_MARKER)} \{{.*?\}}-->\n"
-    r"### Summary: (\d+) pull requests? in (\d+) reports?, \d{4}-\d{2}-\d{2} to \d{4}-\d{2}-\d{2}\n\n",
-    re.S,
+    rf"\A\n?<!--{re.escape(SUMMARY_MARKER)} (\{{[^\n]*\}})-->\n"
+    r"### Summary: (\d+) pull requests? in (\d+) reports?, (\d{4}-\d{2}-\d{2}) to (\d{4}-\d{2}-\d{2})\n\n"
 )
 _MARKDOWN_LINK_RE = re.compile(r"\[([^\]\n]*)\]\([^)\s]+\)")
 
@@ -579,10 +584,19 @@ def span_prs(span):
     return len(set().union(*(s["prs"] for s in span)))
 
 
-def summary_heading(prs, reports, from_date, to_date):
-    """The visible line under a summary's header. `announce` makes it the Zulip post's lead."""
-    return (f"### Summary: {prs} pull request{'' if prs == 1 else 's'} in {reports} "
+def summary_lead(prs, reports, from_date, to_date):
+    """The counts and dates of a summary's heading, which `announce` makes the Zulip post's lead."""
+    return (f"{prs} pull request{'' if prs == 1 else 's'} in {reports} "
             f"report{'' if reports == 1 else 's'}, {from_date} to {to_date}")
+
+
+def summary_heading(prs, reports, from_date, to_date):
+    """The visible line under a summary's header."""
+    return f"### Summary: {summary_lead(prs, reports, from_date, to_date)}"
+
+
+def _summary_header_json(header):
+    return json.dumps(header, sort_keys=True, separators=(",", ":"))
 
 
 def render_summary(area, from_sha, to_sha, date, prs, reports, from_date, to_date, body):
@@ -593,15 +607,13 @@ def render_summary(area, from_sha, to_sha, date, prs, reports, from_date, to_dat
     planner counts to the next one.
     """
     try:
-        header = json.dumps(
+        header = _summary_header_json(
             {
                 "roadmap": _require_area(area, "roadmap"),
                 "from_sha": _require_sha(from_sha, "from_sha"),
                 "to_sha": _require_sha(to_sha, "to_sha"),
                 "date": _require_date(date, "date"),
-            },
-            sort_keys=True,
-            separators=(",", ":"),
+            }
         )
         _require_date(from_date, "the first report's date")
         _require_date(to_date, "the last report's date")
@@ -645,6 +657,49 @@ def split_summary(added):
     return added[:start], added[start:]
 
 
+def parse_summary_block(block):
+    """`(header, lead, body)` for a summary block as `render_summary` writes it, the one parser the
+    gate and the announcer share. `lead` is rebuilt from the heading's parsed counts and dates, and
+    `body` is everything after the heading. Anything else is a `SummaryError`.
+
+    The block's size is checked first, before any pattern reads it.
+    """
+    try:
+        check_size("the summary block", block, MAX_SUMMARY_BLOCK_BYTES)
+        m = _SUMMARY_SHAPE_RE.match(block)
+        if not m:
+            raise SummaryError(
+                f"the summary must begin with its {SUMMARY_MARKER} header on one line, followed at "
+                f"once by a '### Summary: N pull requests in K reports, <date> to <date>' heading"
+            )
+        try:
+            raw = json.loads(m.group(1))
+        except json.JSONDecodeError as exc:
+            raise SummaryError(f"malformed {SUMMARY_MARKER} header JSON: {exc}") from None
+        if not isinstance(raw, dict):
+            raise SummaryError(f"{SUMMARY_MARKER} header must be a JSON object")
+        _require_keys(raw, SUMMARY_KEYS, SUMMARY_MARKER)
+        header = {
+            "roadmap": _require_area(raw.get("roadmap"), "roadmap"),
+            "from_sha": _require_sha(raw.get("from_sha"), "from_sha"),
+            "to_sha": _require_sha(raw.get("to_sha"), "to_sha"),
+            "date": _require_date(raw.get("date"), "date"),
+        }
+        if m.group(1) != _summary_header_json(header):
+            raise SummaryError(f"the {SUMMARY_MARKER} header is not in its canonical form")
+        prs, reports = int(m.group(2)), int(m.group(3))
+        from_date = _require_date(m.group(4), "the first report's date")
+        to_date = _require_date(m.group(5), "the last report's date")
+        lead = summary_lead(prs, reports, from_date, to_date)
+        if m.group(0).rstrip("\n").rpartition("\n")[2] != f"### Summary: {lead}":
+            raise SummaryError("the summary's heading is not in its canonical form")
+    except SummaryError:
+        raise
+    except FormatError as exc:
+        raise SummaryError(str(exc)) from None
+    return header, (prs, reports), lead, block[m.end():]
+
+
 def visible_length(text):
     """Characters as Markdown `text` reads once rendered, a link counting as its text."""
     return len(_MARKDOWN_LINK_RE.sub(lambda m: m.group(1), text.strip()))
@@ -659,14 +714,8 @@ def check_summary(area, block, section, old_progress, after):
     report may carry one at most, so the gate's per-report rate bounds them as it bounds sections.
     Every failure is a `SummaryError`, so a corrupt earlier summary holds back only summaries.
     """
+    header, claimed, _lead, body = parse_summary_block(block)
     try:
-        m = _SUMMARY_SHAPE_RE.match(block)
-        if not m:
-            raise SummaryError(
-                f"the summary must begin with its {SUMMARY_MARKER} header followed by a "
-                f"'### Summary: N pull requests in K reports, <date> to <date>' heading"
-            )
-        (header,) = parse_summaries(block)
         if header["roadmap"] != area:
             raise SummaryError(f"the summary is for {header['roadmap']}, expected {area}")
         if header["to_sha"] != section["to_sha"]:
@@ -682,19 +731,19 @@ def check_summary(area, block, section, old_progress, after):
         span = summary_span(after, header["from_sha"])
         if not span:
             raise SummaryError(f"the summary starts at {header['from_sha'][:7]}, which no report ends at")
-        claimed, counted = (int(m.group(1)), int(m.group(2))), (span_prs(span), len(span))
+        counted = (span_prs(span), len(span))
         if claimed != counted:
             raise SummaryError(
                 f"the summary's heading counts {claimed[0]} pull requests in {claimed[1]} reports; "
                 f"the log records {counted[0]} in {counted[1]}")
-        check_no_reserved_markers(strip_one_header(block, SUMMARY_MARKER))
-        body = block[m.end():]
+        # The raw size first: `visible_length` is slow on long runs of unmatched brackets.
+        check_size("the summary", body, MAX_SUMMARY_BYTES)
+        check_no_reserved_markers(body)
         check_visible("the summary", body)
         check_prose("the summary", body)
         shown = visible_length(body)
         if shown > MAX_SUMMARY_CHARS:
             raise SummaryError(f"the summary reads as {shown} characters; the limit is {MAX_SUMMARY_CHARS}")
-        check_size("the summary", body, MAX_SUMMARY_BYTES)
         return header
     except SummaryError:
         raise
