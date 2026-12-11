@@ -927,8 +927,8 @@ def validate_update(area, old_status, new_status, old_progress, new_progress, ex
     if not section["prs"]:
         raise FormatError("new section records no PRs")
 
-    check_size("the new section", added, MAX_SECTION_BYTES)
     added, summary = split_summary(added)
+    check_size("the new section", added, MAX_SECTION_BYTES)
     check_word_count("the new section", strip_one_header(added, PROGRESS_MARKER))
 
     # Shape before content: both files must carry their canonical framing, so a generation cannot

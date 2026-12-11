@@ -433,14 +433,19 @@ def render_update(plan, status_body, section_body, old_status, old_progress):
             expect_from_sha=plan["from_sha"],
         )
 
+    refused = None
     if summary_body is not None:
         try:
             progress_text, header = validated(summary_mod.render(plan, base_progress, summary_body))
-        except files.SummaryError as exc:
-            print(f"publishing without the Zulip summary: {exc}")
+        except files.FormatError as exc:
+            # Not only a `SummaryError`: a summary can also take the whole log over its cap. The
+            # report is refused only if it fails on its own.
+            refused = exc
         else:
             return status_text, progress_text, header
     progress_text, header = validated("")
+    if refused is not None:
+        print(f"publishing without the Zulip summary: {refused}")
     return status_text, progress_text, header
 
 

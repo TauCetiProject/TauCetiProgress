@@ -7,20 +7,27 @@ requests, provided `MIN_DAYS` have passed since its previous summary. The summar
 section since that one, its own report's included, and lands at the end of that report's section of
 `PROGRESS.md` (`files.render_summary`), where the announcer finds it. The log is therefore the record
 of what Zulip has been sent, and the planner needs nothing from Zulip to decide what is due.
+
+Before a roadmap repository's announcer switched to summaries, it posted each section as it landed.
+A roadmap's first summary therefore starts after the sections its log held at that switch
+(`announced_to`). The switch is read from the roadmap repository's history, so nothing is planned
+until it has happened.
 """
 
 import datetime
 import pathlib
 import re
+import sys
 
-from . import files
+from . import files, window
 
 MIN_PRS = 20
 MIN_DAYS = 7
 
-# Sections whose window ended before this day were each posted to Zulip by the announcer that
-# summaries replace. A roadmap's first summary covers only the sections after them.
-FIRST_SUMMARY_SINCE = "2026-12-14"
+# The roadmap repository's caller of `announce.yml`, at the path the template in
+# `roadmap-workflows/` is installed to.
+ANNOUNCER = ".github/workflows/progress-announce.yml"
+SUMMARIES_ON_RE = re.compile(r"^[ \t]*summaries:[ \t]*true[ \t]*(?:#.*)?$", re.M)
 
 # arXiv's names for its `math` classes, in sentence case. TauCetiRoadmap's
 # `.github/scripts/check_roadmap_topics.py` holds every roadmap's `topic` to these keys.
@@ -63,14 +70,15 @@ BLOCK_OPEN_RE = re.compile(r"^```summary[ \t]*\n", re.M)
 BLOCK_CLOSE_RE = re.compile(r"^```[ \t]*$", re.M)
 
 
-def plan_summary(progress_text, from_sha, prs, from_date, to_date, today,
-                 min_prs=MIN_PRS, min_days=MIN_DAYS, since=FIRST_SUMMARY_SINCE):
+def plan_summary(progress_text, from_sha, prs, from_date, to_date, today, announced=None,
+                 min_prs=MIN_PRS, min_days=MIN_DAYS):
     """The plan's `summary` entry for a report on the window `from_sha` with `prs`, or None when
     the report carries no summary.
 
     `progress_text` is the roadmap's log before this report, `from_date` and `to_date` the window's,
-    `today` the planner's date. The entry says where the summary starts, how many of the log's
-    sections it covers besides this report's, and the day it is written.
+    `today` the planner's date. `announced` is `announced_to`'s answer, which only a log without a
+    summary needs. The entry says where the summary starts, how many of the log's sections it covers
+    besides this report's, and the day it is written.
     """
     text = progress_text or ""
     sections = files.parse_sections(text)
@@ -87,18 +95,16 @@ def plan_summary(progress_text, from_sha, prs, from_date, to_date, today,
         span = files.summary_span(sections, start)
         if span is None:
             return None
+    elif announced is None:
+        return None
+    elif announced:
+        start = announced
+        span = files.summary_span(sections, start)
+        if span is None:
+            return None
     else:
-        def ended_before(s):
-            found = dates.get((s["from_sha"][:7], s["to_sha"][:7]))
-            return found is None or found[1] < since
-
-        announced = 0
-        for i, s in enumerate(sections):
-            if ended_before(s):
-                announced = i + 1
-        start = (sections[announced - 1]["to_sha"] if announced
-                 else sections[0]["from_sha"] if sections else from_sha)
-        span = sections[announced:]
+        start = sections[0]["from_sha"] if sections else from_sha
+        span = sections
     count = files.span_prs([*span, {"prs": list(prs)}])
     if count < min_prs:
         return None
@@ -111,6 +117,46 @@ def plan_summary(progress_text, from_sha, prs, from_date, to_date, today,
         "to_date": (to_date or "")[:10],
         "date": today.isoformat(),
     }
+
+
+def cutover(roadmap_dir, ref=None):
+    """The oldest commit on the first-parent history of `ref` (default HEAD) at which `ANNOUNCER`
+    posts only summaries, or None while it still posts every section.
+
+    A shallow history raises `window.GitError`: its boundary commit would appear to add the switch.
+    """
+    if window.git(["rev-parse", "--is-shallow-repository"], roadmap_dir).strip() != "false":
+        raise window.GitError("a shallow roadmap history cannot show when summaries began")
+    rev = window.git(["rev-parse", "--verify", "--end-of-options", (ref or "HEAD") + "^{commit}"],
+                     roadmap_dir).strip()
+    touched = window.git(["log", "--first-parent", "--reverse", "--format=%H", "-G", "summaries:",
+                          rev, "--", f":(top){ANNOUNCER}"], roadmap_dir).split()
+    for sha in touched:
+        try:
+            text = window.git(["show", f"{sha}:{ANNOUNCER}"], roadmap_dir)
+        except window.GitError:
+            continue  # the commit deleted the file
+        if SUMMARIES_ON_RE.search(text):
+            return sha
+    return None
+
+
+def announced_to(roadmap_dir, path, ref=None):
+    """The cursor after which a roadmap's first summary starts: the `to_sha` of the last section
+    its log, at `path` under `roadmap_dir`, held at the `cutover`; `""` when it held none; None
+    before the cutover or when the history cannot say.
+    """
+    try:
+        sha = cutover(roadmap_dir, ref)
+        if sha is None:
+            return None
+        if not window.git(["ls-tree", "--name-only", sha, "--", path], roadmap_dir).strip():
+            return ""
+        sections = files.parse_sections(window.git(["show", f"{sha}:./{path}"], roadmap_dir))
+    except (window.GitError, files.FormatError) as exc:
+        print(f"no Zulip summary planned: {exc}", file=sys.stderr)
+        return None
+    return sections[-1]["to_sha"] if sections else ""
 
 
 def split_block(body):

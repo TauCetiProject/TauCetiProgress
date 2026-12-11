@@ -341,9 +341,11 @@ message per report is more than people read. So Zulip gets summaries. `plan` ask
 plan's `summary` entry, when the roadmap's sections since its previous summary, this report's
 included, cover at least 20 pull requests (`summary.MIN_PRS`) and at least seven days
 (`summary.MIN_DAYS`) have passed since that summary's date. A roadmap that has never had one counts
-from its first section whose window ended on or after `summary.FIRST_SUMMARY_SINCE`, the day the
-announcer stopped posting every section. A summary rides on a report, so a roadmap that has gathered
-the pull requests posts nothing until its next report lands.
+from the sections that landed after the cutover: the first commit on the roadmap repository's `main`
+at which its `progress-announce.yml` sets `summaries: true`. The announcer posted the sections before
+it one by one. Until that commit exists, or when the roadmap checkout is shallow, `plan` asks for no
+summary. A summary rides on a report, so a roadmap that has gathered the pull requests posts nothing
+until its next report lands.
 
 The writing model ends the section body with a ```` ```summary ```` block, at most 2000 characters as
 it reads on screen, covering the whole span. `apply` turns it into a block after the section:

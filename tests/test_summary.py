@@ -8,6 +8,7 @@ import contextlib
 import datetime
 import io
 import pathlib
+import subprocess
 import sys
 import tempfile
 
@@ -179,18 +180,33 @@ TODAY = datetime.date(2026, 12, 20)
 
 
 def plan_summary(text, from_i, prs, **kwargs):
+    kwargs.setdefault("announced", "")
     return summary.plan_summary(text, SHAS[from_i], prs, "2026-12-19T10:00:00+00:00",
-                                "2026-12-20T09:00:00+00:00", TODAY, since="2026-12-14", **kwargs)
+                                "2026-12-20T09:00:00+00:00", TODAY, **kwargs)
 
 
 def test_a_first_summary_skips_the_sections_announced_one_by_one():
     text = log(section(0, list(range(1, 30)), "2026-12-01", "2026-12-10"),
                section(1, list(range(30, 40)), "2026-12-10", "2026-12-15"),
                section(2, list(range(40, 45)), "2026-12-15", "2026-12-17"))
-    entry = plan_summary(text, 3, list(range(45, 50)))
+    entry = plan_summary(text, 3, list(range(45, 50)), announced=SHAS[1])
     assert entry == {"from_sha": SHAS[1], "sections": 2, "prs": 20, "from_date": "2026-12-10",
                      "to_date": "2026-12-20", "date": "2026-12-20"}, entry
-    assert plan_summary(text, 3, [45]) is None  # 16 pull requests since the switch
+    assert plan_summary(text, 3, [45], announced=SHAS[1]) is None  # 16 pull requests since the switch
+
+
+def test_a_report_that_landed_after_the_switch_counts_whatever_its_window():
+    # Its window ended before the switch, but the announcer had already stopped posting sections.
+    text = log(section(0, list(range(1, 11)), "2026-12-01", "2026-12-05"),
+               section(1, list(range(11, 30)), "2026-12-12", "2026-12-13"))
+    entry = plan_summary(text, 2, [30], announced=SHAS[1])
+    assert entry["from_sha"] == SHAS[1] and entry["sections"] == 1 and entry["prs"] == 20, entry
+
+
+def test_nothing_is_planned_before_the_switch():
+    text = log(section(0, list(range(1, 40)), "2026-12-15", "2026-12-16"))
+    assert plan_summary(text, 1, [40], announced=None) is None
+    assert plan_summary(text, 1, [40], announced=SHAS[7]) is None  # a cursor the log never had
 
 
 def test_a_new_roadmap_counts_from_its_first_section():
@@ -218,6 +234,87 @@ def test_an_unreadable_summary_in_the_log_asks_for_none():
     text = log(section(0, list(range(1, 40)), "2026-12-15", "2026-12-16"),
                '\n<!--tauceti-summary:v1 {"roadmap":"PDE"}-->\n')
     assert plan_summary(text, 1, [40]) is None
+
+
+# ----- the switch, read from the roadmap repository's history --------------------------------------
+
+
+def git(repo, *args):
+    return subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+         "-c", "commit.gpgsign=false", *args],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+
+def commit(repo, files_, message):
+    for name, text in files_.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", message)
+    return git(repo, "rev-parse", "HEAD")
+
+
+ANNOUNCER_FILE = """jobs:
+  announce:
+    uses: TauCetiProject/TauCetiProgress/.github/workflows/announce.yml@x
+    with:
+      channel: Tau Ceti progress reports
+{switch}"""
+PDE_LOG = f"TauCetiRoadmap/{AREA}/PROGRESS.md"
+OTHER_LOG = "TauCetiRoadmap/Other/PROGRESS.md"
+
+
+def roadmap_history(root):
+    """A roadmap repository whose announcer switches at its third commit, with one section landed
+    before the switch and one after; `(repo, {name: sha})`."""
+    repo = root / "roadmap"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    before = log(section(0, list(range(1, 11)), "2026-12-01", "2026-12-05"))
+    shas = {"first": commit(repo, {summary.ANNOUNCER: ANNOUNCER_FILE.format(switch=""),
+                                   PDE_LOG: before}, "first")}
+    shas["mention"] = commit(repo, {summary.ANNOUNCER: ANNOUNCER_FILE.format(
+        switch="      # summaries: true posts only summaries\n      summaries: false\n")}, "mention")
+    shas["switch"] = commit(repo, {summary.ANNOUNCER: ANNOUNCER_FILE.format(
+        switch="      summaries: true  # the switch\n")}, "switch")
+    after = before + section(1, list(range(11, 30)), "2026-12-12", "2026-12-13")
+    shas["after"] = commit(repo, {PDE_LOG: after, OTHER_LOG: log(section(0, [1]))}, "after")
+    return repo, shas
+
+
+def test_the_cutover_is_the_first_commit_whose_announcer_posts_only_summaries():
+    with tempfile.TemporaryDirectory() as tmp:
+        repo, shas = roadmap_history(pathlib.Path(tmp))
+        assert summary.cutover(repo) == shas["switch"]
+        assert summary.cutover(repo, shas["mention"]) is None
+
+
+def test_the_first_summary_starts_after_the_log_at_the_cutover():
+    with tempfile.TemporaryDirectory() as tmp:
+        repo, shas = roadmap_history(pathlib.Path(tmp))
+        announced = summary.announced_to(repo, PDE_LOG)
+        assert announced == SHAS[1], announced
+        assert summary.announced_to(repo, OTHER_LOG) == ""  # no log yet at the switch
+        assert summary.announced_to(repo, PDE_LOG, shas["mention"]) is None
+        entry = plan_summary((repo / PDE_LOG).read_text(), 2, [30], announced=announced)
+        assert entry["sections"] == 1 and entry["prs"] == 20, entry
+
+
+def test_a_history_that_cannot_show_the_switch_plans_no_summary():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        repo, _ = roadmap_history(root)
+        subprocess.run(["git", "clone", "-q", "--depth", "1", repo.as_uri(), str(root / "shallow")],
+                       check=True, capture_output=True)
+        (root / "plain").mkdir()
+        for where in (root / "shallow", root / "plain"):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                assert summary.announced_to(where, PDE_LOG) is None
+            assert "no Zulip summary planned" in err.getvalue(), err.getvalue()
 
 
 # ----- the block in the section body -------------------------------------------------------------
@@ -269,6 +366,34 @@ def test_apply_publishes_without_a_summary_that_fails():
     assert "summary" not in header and files.SUMMARY_MARKER not in text, text
     assert "publishing without the Zulip summary" in said and "reads as" in said, said
     assert "word word" not in text
+
+
+def test_the_gate_holds_an_oversized_summary_to_its_own_checks():
+    added = section(1, [2, 3]) + block(0, 2, 3, 2, body="word " * 6600)
+    raises(SummaryError, lambda: validate(OLD_LOG, added, 2), "reads as")
+
+
+def test_apply_publishes_without_an_oversized_summary():
+    text, header, said = render(plan(), PROSE + "\n\n```summary\n" + "word " * 6600 + "\n```\n")
+    assert "summary" not in header and "word word" not in text, said
+    assert "publishing without the Zulip summary" in said, said
+
+
+def test_apply_publishes_without_a_summary_that_overfills_the_log():
+    plain, _, _ = render(plan(), PROSE)
+    cap = files.MAX_PROGRESS_BYTES
+    files.MAX_PROGRESS_BYTES = len(plain.encode()) + 10
+    try:
+        text, header, said = render(plan(), PROSE + "\n\n```summary\n" + SUMMARY + "\n```\n")
+    finally:
+        files.MAX_PROGRESS_BYTES = cap
+    assert "summary" not in header and text == plain, said
+    assert "publishing without the Zulip summary: PROGRESS.md" in said, said
+
+
+def test_apply_refuses_a_report_that_fails_without_its_summary():
+    raises(FormatError, lambda: render(plan(), "Too short.\n\n```summary\n" + SUMMARY + "\n```\n"),
+           "at least 200")
 
 
 def test_apply_publishes_without_a_malformed_block():
