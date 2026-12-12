@@ -26,8 +26,8 @@ otherwise. The window check is what keeps that bounded rather than merely revert
 `to_sha` is free, and a chain of reports could walk the cursor anywhere while announcing each step.
 
 The path restriction bounds the damage to two markdown files in one directory -- and to one Zulip
-message, since every merged section is announced automatically. That second sink is part of the blast
-radius and is named here so it is not overlooked.
+message, since the summary a merged section may end with is announced automatically. That second sink
+is part of the blast radius and is named here so it is not overlooked.
 """
 
 import os
@@ -379,6 +379,23 @@ def check_rate(last_report_at, now, area, min_hours=MIN_REPORT_INTERVAL_HOURS):
     return True
 
 
+def check_summary_date(summary, now):
+    """A summary may not be dated after the day it is collected.
+
+    The planner counts from the previous summary's date to the next, so a date in the future would
+    hold back every later summary for the roadmap until it passed.
+    """
+    if not summary or not now:
+        return True
+    try:
+        today = _parse_iso(now).date().isoformat()
+    except ValueError:
+        _refuse(f"could not read the collection time ({now!r})")
+    if summary["date"] > today:
+        _refuse(f"the summary is dated {summary['date']}, after today ({today})")
+    return True
+
+
 def check_baseline_paths(old_paths, parent, area):
     """The append-only baseline must come from the directory the diff actually touches.
 
@@ -468,6 +485,7 @@ def decide(pr, changed_files, tree_entries, old_status, new_status_bytes, old_pr
     check_window(code_window, section)
     check_section_prs(section_prs, section)
     check_rate(last_report_at, now, area)
+    check_summary_date(section.get("summary"), now)
 
     # The branch name encodes the window it reports, and `apply` derives it from the same plan that
     # produced the header. Requiring them to agree binds the branch to its content, so a branch
@@ -500,6 +518,7 @@ def summary(result):
         f"{result['area']}: window {result['section']['from_sha'][:7]}.."
         f"{result['section']['to_sha'][:7]}, {len(result['section']['prs'])} PR(s), "
         f"head {result['head_sha'][:7]}"
+        f"{', with a summary' if result['section'].get('summary') else ''}"
     )
 
 

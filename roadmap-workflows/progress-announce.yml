@@ -1,6 +1,8 @@
 name: progress-announce
 
-# Announce a newly-merged progress section in Zulip (Tau Ceti > Progress logs).
+# Post the summary a newly-merged progress section ends with to Zulip, under the topic its roadmap's
+# arXiv class names. Most sections carry none (TauCetiProgress README, "Zulip summaries"). Without
+# `summaries: true`, every new section is posted to `topic` instead.
 #
 # Triggered by the push to `main` rather than chained onto the merge job, so that the App token that
 # can write here and the Zulip credentials never share a job, and so a failed announcement can be
@@ -27,8 +29,10 @@ jobs:
     uses: TauCetiProject/TauCetiProgress/.github/workflows/announce.yml@REPLACE_WITH_FULL_SHA
     with:
       progress_ref: REPLACE_WITH_FULL_SHA
-      channel: Tau Ceti
-      topic: Progress logs
+      channel: Tau Ceti progress reports
+      summaries: true
+      # Only for a roadmap whose metadata.toml names no arXiv class; the post goes out under a warning.
+      topic: Unclassified
     secrets:
       ZULIP_EMAIL: ${{ secrets.ZULIP_EMAIL }}
       ZULIP_API_KEY: ${{ secrets.ZULIP_API_KEY }}

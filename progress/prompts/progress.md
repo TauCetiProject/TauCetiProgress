@@ -1,8 +1,8 @@
 You are writing the progress report for the **__ROADMAP__** roadmap of Tau Ceti.
 
 Everything mechanical has already been done for you by scripts, and everything mechanical that
-remains will be done by scripts after you. Your entire job is to write two pieces of prose into two
-files. Do not run git, do not open a pull request, do not edit anything under `__ROADMAP_DIR__`.
+remains will be done by scripts after you. Your entire job is to write prose into two files. Do
+not run git, do not open a pull request, do not edit anything under `__ROADMAP_DIR__`.
 
 ## Read these first
 
@@ -106,6 +106,38 @@ reader should get to the end.
   or move code around. Say in a few words what that work was about, then move on. Don't count it.
 - Say what isn't there. If a headline result landed only in a special case, or with an extra
   hypothesis, or as a shim waiting on Mathlib, say which.
+
+#### When `__PLAN_FILE__` has a `summary`, end the section with a summary for Zulip
+
+The project's Zulip channel does not get every report. Once a roadmap has gathered enough work that
+Zulip has not heard about, it gets one short summary of all of it, and this report is the one that
+gets there. The summary covers the last `summary.sections` sections of the existing `PROGRESS.md`
+(none, when that is 0) together with the section you are writing. Between them they report
+`summary.prs` pull requests.
+
+After the section's prose, end `__SECTION_OUT__` with one fenced block named `summary` that holds
+the summary and nothing else:
+
+```summary
+The summary's first paragraph, on one line.
+
+Its second paragraph.
+```
+
+- **At most 2000 characters as the text reads on screen**, a link counting as the words it is
+  attached to, not its URL: about 200 to 280 words, in one to three paragraphs. No headings, lists
+  or tables.
+- Write it for a mathematician who follows the channel and reads nothing else: what the roadmap
+  gained over the whole span, the most significant results first, grouped by mathematics rather
+  than by report. Most of a summary is the few results that matter; the rest is a clause.
+- Say nothing those sections and this window's facts do not say. Leave out counts, dates and commit
+  ranges: the scripts put them in the heading.
+- At most five links, each copied exactly from those sections or from `__FACTS_FILE__`, attached to
+  the words that name the result. Cite a pull request only as those sections cite it, and rarely.
+- The section's rules above hold here too: names as you would say them, no lists of pull requests,
+  and say what isn't there.
+
+Without a `summary` in `__PLAN_FILE__`, write no such block.
 
 ### `__STATUS_OUT__` — the status snapshot
 

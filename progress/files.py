@@ -8,7 +8,9 @@ Both carry a machine-readable HTML-comment header followed by prose, following t
 target markers. A `STATUS.md` may also carry `tauceti-coverage:v1` headers, the report's verdict
 on each layer in a form a script can read (README.md, "The coverage header"): one for the area's
 own README, and one for each sub-roadmap of an umbrella area. They have the standing of the prose
-beside them: a model's account, not a checked claim.
+beside them: a model's account, not a checked claim. A `PROGRESS.md` section may end with a
+`tauceti-summary:v1` block: a short account of every section since the previous one, which is what
+Zulip receives (README.md, "Zulip summaries").
 
 Everything here is pure: it takes and returns text, touches no network and no filesystem. That
 matters because the merge gate in CI runs these same functions on an untrusted PR's blobs, and it
@@ -18,6 +20,7 @@ never truth -- see the trust-boundary section of README.md.
 
 import os
 
+import datetime
 import json
 import re
 
@@ -26,6 +29,7 @@ import re
 STATUS_MARKER = "tauceti-status:v1"
 PROGRESS_MARKER = "tauceti-progress:v1"
 COVERAGE_MARKER = "tauceti-coverage:v1"
+SUMMARY_MARKER = "tauceti-summary:v1"
 
 # Any `tauceti-*:vN` marker at all. Model prose is checked against this, not just against the two
 # markers above: prose that forges a *scoreboard* or *target* marker is equally unwanted, and a
@@ -67,6 +71,15 @@ MIN_PROSE_CHARS = 200
 # worker before a pull request is opened rather than the gate refusing one that already exists.
 MAX_SECTION_WORDS = 450
 
+# The summary's backstop. The prompt asks for at most 2000 characters as the post reads, a link
+# counting as its text; the headroom is the section's. The raw cap bounds what link targets add, so
+# a summary plus the announcer's lead and footer stays inside Zulip's 10000-character message.
+MAX_SUMMARY_CHARS = 2400
+MAX_SUMMARY_BYTES = 6000
+# The whole block, header and heading included, checked before anything else reads it: the header's
+# canonical JSON and the heading take under 300 bytes.
+MAX_SUMMARY_BLOCK_BYTES = MAX_SUMMARY_BYTES + 500
+
 # Markdown that renders as nothing. An unclosed `<!--` swallows everything after it, so a body could
 # clear the prose floor while displaying no report at all -- and the same comment hides the footer of
 # the Zulip announcement. Generated prose has no legitimate use for an HTML comment (the machine
@@ -96,6 +109,7 @@ STATUS_DISCLAIMER = (
 STATUS_KEYS = {"roadmap", "to_sha", "ts"}
 SECTION_KEYS = {"roadmap", "from_sha", "to_sha", "prs"}
 COVERAGE_KEYS = {"roadmap", "to_sha", "readme_sha", "layers"}
+SUMMARY_KEYS = {"roadmap", "from_sha", "to_sha", "date"}
 LAYER_KEYS = {"id", "state", "remaining"}
 
 # The four states a layer can be reported in. `unassessed` is a legitimate answer -- the supplied
@@ -121,6 +135,11 @@ _HEX64_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 class FormatError(ValueError):
     """A generated file does not conform. Always fail closed on one of these: the gate refuses
     the PR rather than merging something it could not fully parse."""
+
+
+class SummaryError(FormatError):
+    """The section's summary block does not conform. The gate refuses it like any other
+    `FormatError`; `apply` publishes the report without the summary instead."""
 
 
 def _require_sha(value, field):
@@ -207,6 +226,16 @@ def pr_reference(number, prefix):
         citation = PullSource.parse(number)
         return citation.repository.pull_url(citation.number)
     return f"{prefix}#{number}"
+
+
+def _require_date(value, field):
+    if not isinstance(value, str) or not re.match(r"\A\d{4}-\d{2}-\d{2}\Z", value):
+        raise FormatError(f"{field} must be a YYYY-MM-DD date, got {value!r}")
+    try:
+        datetime.date.fromisoformat(value)
+    except ValueError:
+        raise FormatError(f"{field} is not a calendar date: {value!r}") from None
+    return value
 
 
 def _require_area(value, field):
@@ -519,6 +548,209 @@ def reported_prs(text):
     return seen
 
 
+_SECTION_DATES_RE = re.compile(
+    r"^## [A-Za-z0-9]+: (\d{4}-\d{2}-\d{2}) to (\d{4}-\d{2}-\d{2}) \(`([0-9a-f]{7})` to `([0-9a-f]{7})`\)$",
+    re.M,
+)
+# The header on one line, in the canonical form `render_summary` writes, then the heading at once.
+# `parse_summary_block` requires the JSON to be exactly what `render_summary` would write for it, so
+# the match cannot run on past the header's own `-->` to a later one.
+_SUMMARY_SHAPE_RE = re.compile(
+    rf"\A\n?<!--{re.escape(SUMMARY_MARKER)} (\{{[^\n]*\}})-->\n"
+    r"### Summary: (\d+) pull requests? in (\d+) reports?, (\d{4}-\d{2}-\d{2}) to (\d{4}-\d{2}-\d{2})\n\n"
+)
+_MARKDOWN_LINK_RE = re.compile(r"\[([^\]\n]*)\]\([^)\s]+\)")
+
+
+def section_dates(text):
+    """`{(from7, to7): (from_date, to_date)}` from the section headings of a `PROGRESS.md`. The dates
+    are the window's, as `apply` labelled it; a heading without both is left out."""
+    return {(m.group(3), m.group(4)): (m.group(1), m.group(2)) for m in _SECTION_DATES_RE.finditer(text)}
+
+
+def summary_span(sections, from_sha):
+    """The sections a summary starting at `from_sha` covers, oldest first: those after the section
+    ending there, or the whole log when the log begins there. None when `from_sha` is neither."""
+    if sections and sections[0]["from_sha"] == from_sha:
+        return list(sections)
+    for i, s in enumerate(sections):
+        if s["to_sha"] == from_sha:
+            return list(sections[i + 1:])
+    return None
+
+
+def span_prs(span):
+    """How many pull requests the sections of `span` report between them."""
+    return len(set().union(*(s["prs"] for s in span)))
+
+
+def summary_lead(prs, reports, from_date, to_date):
+    """The counts and dates of a summary's heading, which `announce` makes the Zulip post's lead."""
+    return (f"{prs} pull request{'' if prs == 1 else 's'} in {reports} "
+            f"report{'' if reports == 1 else 's'}, {from_date} to {to_date}")
+
+
+def summary_heading(prs, reports, from_date, to_date):
+    """The visible line under a summary's header."""
+    return f"### Summary: {summary_lead(prs, reports, from_date, to_date)}"
+
+
+def _summary_header_json(header):
+    return json.dumps(header, sort_keys=True, separators=(",", ":"))
+
+
+def render_summary(area, from_sha, to_sha, date, prs, reports, from_date, to_date, body):
+    """A summary block, to append after the section that ends at `to_sha`.
+
+    It covers every section after the one ending at `from_sha` (or the whole log, when the log
+    begins there), this report's own included. `date` is the day it was written, from which the
+    planner counts to the next one.
+    """
+    try:
+        header = _summary_header_json(
+            {
+                "roadmap": _require_area(area, "roadmap"),
+                "from_sha": _require_sha(from_sha, "from_sha"),
+                "to_sha": _require_sha(to_sha, "to_sha"),
+                "date": _require_date(date, "date"),
+            }
+        )
+        _require_date(from_date, "the first report's date")
+        _require_date(to_date, "the last report's date")
+    except SummaryError:
+        raise
+    except FormatError as exc:
+        raise SummaryError(f"the summary cannot be rendered: {exc}") from None
+    return (
+        f"\n<!--{SUMMARY_MARKER} {header}-->\n"
+        f"{summary_heading(prs, reports, from_date, to_date)}\n\n"
+        f"{body.strip()}\n"
+    )
+
+
+def parse_summaries(text):
+    """Every summary header of a `PROGRESS.md`, oldest first."""
+    out = []
+    for h in parse_headers(text, SUMMARY_MARKER):
+        _require_keys(h, SUMMARY_KEYS, SUMMARY_MARKER)
+        out.append(
+            {
+                "roadmap": _require_area(h.get("roadmap"), "roadmap"),
+                "from_sha": _require_sha(h.get("from_sha"), "from_sha"),
+                "to_sha": _require_sha(h.get("to_sha"), "to_sha"),
+                "date": _require_date(h.get("date"), "date"),
+            }
+        )
+    return out
+
+
+def split_summary(added):
+    """`(report, summary)`: the text an update appended, cut before its summary block, and that
+    block, or None when it has none. Several summary headers are left in the report, whose
+    reserved-marker check refuses them."""
+    found = [m for m in _HEADER_RE.finditer(added) if m.group(1) == SUMMARY_MARKER]
+    if len(found) != 1:
+        return added, None
+    start = found[0].start()
+    if added[start - 1:start] == "\n":
+        start -= 1
+    return added[:start], added[start:]
+
+
+def parse_summary_block(block):
+    """`(header, lead, body)` for a summary block as `render_summary` writes it, the one parser the
+    gate and the announcer share. `lead` is rebuilt from the heading's parsed counts and dates, and
+    `body` is everything after the heading. Anything else is a `SummaryError`.
+
+    The block's size is checked first, before any pattern reads it.
+    """
+    try:
+        check_size("the summary block", block, MAX_SUMMARY_BLOCK_BYTES)
+        m = _SUMMARY_SHAPE_RE.match(block)
+        if not m:
+            raise SummaryError(
+                f"the summary must begin with its {SUMMARY_MARKER} header on one line, followed at "
+                f"once by a '### Summary: N pull requests in K reports, <date> to <date>' heading"
+            )
+        try:
+            raw = json.loads(m.group(1))
+        except json.JSONDecodeError as exc:
+            raise SummaryError(f"malformed {SUMMARY_MARKER} header JSON: {exc}") from None
+        if not isinstance(raw, dict):
+            raise SummaryError(f"{SUMMARY_MARKER} header must be a JSON object")
+        _require_keys(raw, SUMMARY_KEYS, SUMMARY_MARKER)
+        header = {
+            "roadmap": _require_area(raw.get("roadmap"), "roadmap"),
+            "from_sha": _require_sha(raw.get("from_sha"), "from_sha"),
+            "to_sha": _require_sha(raw.get("to_sha"), "to_sha"),
+            "date": _require_date(raw.get("date"), "date"),
+        }
+        if m.group(1) != _summary_header_json(header):
+            raise SummaryError(f"the {SUMMARY_MARKER} header is not in its canonical form")
+        prs, reports = int(m.group(2)), int(m.group(3))
+        from_date = _require_date(m.group(4), "the first report's date")
+        to_date = _require_date(m.group(5), "the last report's date")
+        lead = summary_lead(prs, reports, from_date, to_date)
+        if m.group(0).rstrip("\n").rpartition("\n")[2] != f"### Summary: {lead}":
+            raise SummaryError("the summary's heading is not in its canonical form")
+    except SummaryError:
+        raise
+    except FormatError as exc:
+        raise SummaryError(str(exc)) from None
+    return header, (prs, reports), lead, block[m.end():]
+
+
+def visible_length(text):
+    """Characters as Markdown `text` reads once rendered, a link counting as its text."""
+    return len(_MARKDOWN_LINK_RE.sub(lambda m: m.group(1), text.strip()))
+
+
+def check_summary(area, block, section, old_progress, after):
+    """The summary block an update appends after its section. Returns its header.
+
+    It must continue from the previous summary, or, for a roadmap's first, start at a section
+    boundary; it must end where the new section does; and its heading's counts must be the ones its
+    span of the log records. Whether a summary was due is the planner's rule, not checked here: a
+    report may carry one at most, so the gate's per-report rate bounds them as it bounds sections.
+    Every failure is a `SummaryError`, so a corrupt earlier summary holds back only summaries.
+    """
+    header, claimed, _lead, body = parse_summary_block(block)
+    try:
+        if header["roadmap"] != area:
+            raise SummaryError(f"the summary is for {header['roadmap']}, expected {area}")
+        if header["to_sha"] != section["to_sha"]:
+            raise SummaryError(
+                f"the summary ends at {header['to_sha'][:7]} but its report at {section['to_sha'][:7]}")
+        prior = parse_summaries(old_progress)
+        if prior and header["from_sha"] != prior[-1]["to_sha"]:
+            raise SummaryError(
+                f"the summary starts at {header['from_sha'][:7]}; the previous one ended at "
+                f"{prior[-1]['to_sha'][:7]}")
+        if prior and header["date"] < prior[-1]["date"]:
+            raise SummaryError(f"the summary is dated {header['date']}, before the previous one")
+        span = summary_span(after, header["from_sha"])
+        if not span:
+            raise SummaryError(f"the summary starts at {header['from_sha'][:7]}, which no report ends at")
+        counted = (span_prs(span), len(span))
+        if claimed != counted:
+            raise SummaryError(
+                f"the summary's heading counts {claimed[0]} pull requests in {claimed[1]} reports; "
+                f"the log records {counted[0]} in {counted[1]}")
+        # The raw size first: `visible_length` is slow on long runs of unmatched brackets.
+        check_size("the summary", body, MAX_SUMMARY_BYTES)
+        check_no_reserved_markers(body)
+        check_visible("the summary", body)
+        check_prose("the summary", body)
+        shown = visible_length(body)
+        if shown > MAX_SUMMARY_CHARS:
+            raise SummaryError(f"the summary reads as {shown} characters; the limit is {MAX_SUMMARY_CHARS}")
+        return header
+    except SummaryError:
+        raise
+    except (FormatError, ValueError) as exc:
+        raise SummaryError(str(exc)) from None
+
+
 # ----- validators the merge gate runs ----------------------------------------------------------
 
 
@@ -696,7 +928,9 @@ def validate_update(area, old_status, new_status, old_progress, new_progress, ex
     Checks, in order: both files parse; the status snapshot and the new section agree on area and
     `to_sha`; the progress log is a byte-exact append that adds exactly one section; the new
     section's `from_sha` continues the log (and matches `expect_from_sha` when the caller knows
-    it); no reserved markers appear in the added prose; sizes are within caps.
+    it); no reserved markers appear in the added prose; sizes are within caps; and the summary
+    block, when the section ends with one, passes `check_summary`, whose header is then returned
+    as the section's `summary`.
 
     `old_status` may be None for an area's first update; `old_progress` may be None likewise, in
     which case `new_progress` must begin with a fresh preamble rather than a section.
@@ -742,6 +976,7 @@ def validate_update(area, old_status, new_status, old_progress, new_progress, ex
     if not section["prs"]:
         raise FormatError("new section records no PRs")
 
+    added, summary = split_summary(added)
     check_size("the new section", added, MAX_SECTION_BYTES)
     check_word_count("the new section", strip_one_header(added, PROGRESS_MARKER))
 
@@ -776,4 +1011,8 @@ def validate_update(area, old_status, new_status, old_progress, new_progress, ex
     check_prose("the new section", section_body)
     check_prose("STATUS.md", status_body)
 
+    # Last of all: a summary that fails is a `SummaryError`, which `apply` answers by publishing
+    # the report without it, so it must not mask a failure of the report itself.
+    if summary is not None:
+        section["summary"] = check_summary(area, summary, section, old_progress, after)
     return section

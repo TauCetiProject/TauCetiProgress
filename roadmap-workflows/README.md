@@ -17,7 +17,8 @@ deliberate human act.
    reviewed.
 3. Add the repository secrets `ZULIP_EMAIL`, `ZULIP_API_KEY`, and optionally `ZULIP_SITE`.
    (`APP_ID` / `APP_PRIVATE_KEY` are already present, used by the existing `auto-merge.yml`.)
-4. Subscribe the Zulip bot to the **Tau Ceti** channel.
+4. Subscribe the Zulip bot to the **Tau Ceti progress reports** channel, the one
+   `progress-announce.yml` names.
 5. Add the machine-owned declaration to the repository `README.md` — see `readme-snippet.md`.
 
 ## Who may publish
