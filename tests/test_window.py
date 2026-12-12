@@ -362,13 +362,20 @@ def make_roadmap(root, areas):
             (d / "PROGRESS.md").write_text(progress_text, encoding="utf-8")
 
 
+_FACTS_PROBE = plan._reportable_carry
+
+
 def plan_against(code_dir, roadmap_dir, docs_sha, area_prs, *, ref="main", merge_shas=None, **kw):
     """`build_plan` with the network stubbed: a fixed documented build and fixed area labels."""
     from progress import gh as gh_mod, plan as plan_mod
     from progress import docs as docs_mod
     from types import SimpleNamespace
     orig_docs, orig_labels = docs_mod.discover, gh_mod.closed_prs_for_areas
-    orig_login = plan_mod._own_login
+    orig_login, orig_probe = plan_mod._own_login, plan_mod._reportable_carry
+    if orig_probe is _FACTS_PROBE:
+        # These histories are empty commits: what is carried is under test, not what `facts`
+        # can attribute to it, so the planner's own collection of the facts is left out.
+        plan_mod._reportable_carry = lambda *args: True
     docs_mod.discover = lambda: SimpleNamespace(
         source_commit=lambda: docs_sha, generation=f"pages/{docs_sha}", require_coverage=lambda paths: None,
         pin=lambda: {"source_commit": docs_sha})
@@ -383,7 +390,7 @@ def plan_against(code_dir, roadmap_dir, docs_sha, area_prs, *, ref="main", merge
             open_prs=[], ref=ref, min_prs=1, **kw)
     finally:
         docs_mod.discover, gh_mod.closed_prs_for_areas = orig_docs, orig_labels
-        plan_mod._own_login = orig_login
+        plan_mod._own_login, plan_mod._reportable_carry = orig_login, orig_probe
 
 
 def passed_history(code):
@@ -448,14 +455,83 @@ def test_a_carried_pr_is_carried_once():
         assert got["prs"] == [4] and got["carried"] == [], got
 
 
-def test_only_citation_only_commits_are_carried():
-    """#1 has its number in the subject, so every reader saw it; a section that omits it reflects
-    its label at the time, and the window stays the only authority for such a PR."""
+def test_a_labelled_pr_a_section_omitted_is_carried_whatever_its_subject():
+    """#1 has its number in the subject, yet a section that omits it had no label to find it by:
+    the label came after the window closed."""
     with tempfile.TemporaryDirectory() as code, tempfile.TemporaryDirectory() as roadmap:
         shas = passed_history(code)
         make_roadmap(roadmap, {"Curves": reported("Curves", shas[0], shas[3], [3])})
         got = plan_against(code, roadmap, shas[4], {"Curves": [1, 2, 3, 4]})
-        assert got["prs"] == [4, 2], got["prs"]
+        assert got["prs"] == [4, 2, 1], got["prs"]
+        assert [(c["number"], c["sha"]) for c in got["carried"]] == [(2, shas[2]), (1, shas[1])], got["carried"]
+
+
+def test_a_section_carries_the_earliest_landings_up_to_the_limit():
+    with tempfile.TemporaryDirectory() as code, tempfile.TemporaryDirectory() as roadmap:
+        shas = passed_history(code)
+        make_roadmap(roadmap, {"Curves": reported("Curves", shas[0], shas[3], [3])})
+        orig, plan.PASSED_CARRY_LIMIT = plan.PASSED_CARRY_LIMIT, 1
+        probe, plan._reportable_carry = plan._reportable_carry, lambda *args: True  # empty commits
+        try:
+            got = plan_against(code, roadmap, shas[4], {"Curves": [1, 2, 3, 4]})
+        finally:
+            plan.PASSED_CARRY_LIMIT, plan._reportable_carry = orig, probe
+        # Two batches of one, earliest landing first; the documented commit picks which.
+        assert got["prs"] == [4, [1, 2][int(shas[4][:12], 16) % 2]], got["prs"]
+        # A reader checking a section applies no limit: any of them may be carried.
+        passed = plan.PassedCitations(code, shas[4])
+        behind = passed.behind(shas[3], {1: None, 2: None, 3: None}, set())
+        assert list(behind) == [3, 2, 1], behind
+        # A candidate with nothing left in the documented commit gives way to one that has.
+        labelled = {1: None, 2: None, 3: None}
+        assert list(passed.behind(shas[3], labelled, set(), limit=1)) == [1]
+        assert list(passed.behind(shas[3], labelled, set(), limit=1, live=lambda found: {3})) == [3]
+        assert list(passed.behind(shas[3], labelled, set(), limit=2, live=lambda found: {3})) == [3, 1]
+        # Each turn offers another batch, so one that `facts` refuses does not hold back the rest.
+        assert [list(passed.behind(shas[3], labelled, set(), limit=1, turn=turn)) for turn in range(4)] \
+            == [[1], [2], [3], [1]]
+        # A short last batch is filled from the front, so it still carries `limit` pull requests.
+        assert list(passed.behind(shas[3], labelled, set(), limit=2, live=lambda found: {3}, turn=1)) == [3, 2]
+        assert list(passed.behind(shas[3], labelled, set(), limit=2, turn=1)) == [3, 1]
+
+
+def test_a_roadmap_with_nothing_attributable_in_any_batch_gives_way_to_the_next():
+    """Curves is busiest but every batch of its backlog is empty for `facts`; Surfaces is planned."""
+    with tempfile.TemporaryDirectory() as code, tempfile.TemporaryDirectory() as roadmap:
+        shas = commit_messages(code, ["init", "feat: a (#1)", "feat: b (#2)", "feat: c (#3)", "feat: s (#7)",
+                                      "feat: d (#4)", "feat: t (#8)"])
+        make_roadmap(roadmap, {"Curves": reported("Curves", shas[0], shas[3], [3]),
+                               "Surfaces": reported("Surfaces", shas[0], shas[3], [3])})
+        orig, plan.PASSED_CARRY_LIMIT = plan.PASSED_CARRY_LIMIT, 1
+        probe, seen = plan._reportable_carry, []
+
+        def exhausted(best, *args):
+            seen.append(best["area"])
+            return best["area"] != "Curves"
+
+        plan._reportable_carry = exhausted
+        try:
+            got = plan_against(code, roadmap, shas[6], {"Curves": [1, 2, 3, 4], "Surfaces": [7, 8]})
+        finally:
+            plan.PASSED_CARRY_LIMIT, plan._reportable_carry = orig, probe
+        assert seen == ["Curves", "Surfaces"] and got["roadmap"] == "Surfaces" and got["prs"] == [8, 7], (seen, got["prs"])
+        assert any(note.startswith("Curves: nothing attributable") for note in got["skipped"]), got["skipped"]
+
+
+def test_the_limit_spares_the_earlier_commits_of_a_pr_that_lands_again_in_the_window():
+    with tempfile.TemporaryDirectory() as code, tempfile.TemporaryDirectory() as roadmap:
+        shas = commit_messages(code, ["init", "feat: a (#1)", "feat: e (#5)", "feat: b (#2)", "feat: c (#3)",
+                                      "feat: b again (#2)", "feat: d (#4)"])
+        make_roadmap(roadmap, {"Curves": reported("Curves", shas[0], shas[4], [3])})
+        orig, plan.PASSED_CARRY_LIMIT = plan.PASSED_CARRY_LIMIT, 1
+        probe, plan._reportable_carry = plan._reportable_carry, lambda *args: True  # empty commits
+        try:
+            got = plan_against(code, roadmap, shas[6], {"Curves": [1, 2, 3, 4, 5]})
+        finally:
+            plan.PASSED_CARRY_LIMIT, plan._reportable_carry = orig, probe
+        extra, sha = [(1, shas[1]), (5, shas[2])][int(shas[6][:12], 16) % 2]
+        assert sorted(got["prs"]) == sorted([4, 2, extra]), got["prs"]
+        assert {(c["number"], c["sha"]) for c in got["carried"]} == {(2, shas[3]), (extra, sha)}, got["carried"]
 
 
 def test_a_first_report_carries_nothing():

@@ -3,10 +3,11 @@
 `apply` refuses a report whose files are malformed. This holds a well-formed one to what the writing
 prompt asks and to the material the model was given:
 
-* **The prompt's limits.** 750 and 300 words, three paragraphs, the two fixed `##` headings. `files`
-  enforces only the hard ceilings of 900 and 450 words.
-* **Links the model built.** Every documentation URL must be copied from the facts file or from the
-  roadmap's previous STATUS.md or PROGRESS.md.
+* **The prompt's limits.** 750 and 300 words, three paragraphs, the two fixed `##` headings, and a
+  summary of at most 2000 characters in three paragraphs when the plan asks for one. `files`
+  enforces only the hard ceilings of 900 and 450 words and 2400 characters.
+* **Links the model built.** Every documentation URL must be copied from the facts file, its tree
+  index, or the roadmap's previous STATUS.md or PROGRESS.md.
 * **Links that died.** A URL carried over from an old STATUS.md can name a declaration that has since
   been renamed or moved, so every link whose module path the facts know, on any host, is looked up
   in the plan's pinned documentation facts.
@@ -22,7 +23,7 @@ import re
 import urllib.parse
 
 from . import apply as apply_mod
-from . import files, layers as layers_mod
+from . import files, layers as layers_mod, summary as summary_mod
 from .docs import DOCS_BASE
 
 # The limits `prompts/progress.md` states, stricter than the ceilings in `files`.
@@ -30,6 +31,8 @@ STATUS_WORDS = 750
 SECTION_WORDS = 300
 SECTION_PARAGRAPHS = 3
 STATUS_HEADINGS = ["## Where this roadmap stands", "## The frontier"]
+SUMMARY_CHARS = 2000
+SUMMARY_PARAGRAPHS = 3
 
 URL_RE = re.compile(r"https?://[^\s<>()\[\]\"`]*[^\s<>()\[\]\"`.,;:!?]")
 # An explicit destination -- an autolink or `<...>`, an inline link's, or a reference definition's --
@@ -92,6 +95,24 @@ def supplied_urls(facts, old_status, old_progress):
     return found | urls(old_status or "") | urls(old_progress or "")
 
 
+def tree_urls(facts, facts_file):
+    """The URLs in the tree index the facts file names, read from beside it; empty without one."""
+    tree = facts.get("tree") if isinstance(facts, dict) else None
+    name = tree.get("file") if isinstance(tree, dict) else None
+    if not isinstance(name, str) or not name or "/" in name or "\\" in name or name in (".", ".."):
+        return set()
+    path = pathlib.Path(facts_file).parent / name
+    if not path.is_file():
+        return set()
+    found = set()
+    with open(path, encoding="utf-8") as index:
+        for line in index:
+            fields = line.split("\t")
+            if len(fields) >= 3 and not line.startswith("#"):
+                found.add(fields[2])
+    return found
+
+
 def link_problem(url, docs):
     """Why a declaration link is dead in the pinned facts, or None.
 
@@ -136,7 +157,7 @@ def coverage_problems(old_status, new_status):
     if states and all(state == "unassessed" for state in states):
         failures.append(
             f"every one of the {len(states)} layers is `unassessed`; judge each layer from the facts, "
-            f"the previous reports and the README (`untouched` when nothing for it has landed)")
+            f"the previous reports, the tree index and the README (`untouched` when nothing for it has landed)")
     for roadmap, (sha, entries) in sorted(new.items()):
         before = old.get(roadmap)
         if before is None or before[0] != sha:
@@ -146,25 +167,30 @@ def coverage_problems(old_status, new_status):
             if previous in ASSESSED and state == "unassessed":
                 failures.append(
                     f"{roadmap} {layer} was `{previous}` in the previous report and is now `unassessed`; "
-                    f"carry the earlier verdict forward unless this window gives a reason to change it")
+                    f"carry the earlier verdict forward unless this window or the tree index gives a reason to change it")
             elif previous == "done" and state in ("partial", "untouched"):
                 warnings.append(f"{roadmap} {layer} moves from `done` to `{state}`; make sure the prose says why")
     return failures, warnings
 
 
-def run_checks(plan, facts, status_body, section_body, old_status, old_progress, docs=None):
+def run_checks(plan, facts, status_body, section_body, old_status, old_progress, docs=None, indexed=()):
     """`(failures, warnings, info)`, each a list of lines. `docs` is the plan's pinned `Docs`; without
-    it links are checked for provenance only."""
+    it links are checked for provenance only. `indexed` is the URLs of the tree index beside the
+    facts file, which the model was given as well."""
     failures, warnings, info = [], [], []
     try:
-        status_text, _progress_text, _header = apply_mod.render_update(
+        status_text, _progress_text, header = apply_mod.render_update(
             plan, status_body, section_body, old_status, old_progress)
     except files.FormatError as exc:
         return [f"the report does not render: {exc}"], warnings, info
 
     prose, _block = layers_mod.split_block(status_body)
-    status_words, section_words = len(prose.split()), len(section_body.split())
-    paragraphs = len([p for p in re.split(r"\n\s*\n", section_body.strip()) if p.strip()])
+    try:
+        section_prose, summary = summary_mod.split_block(section_body)
+    except files.SummaryError as exc:
+        return [f"the summary does not render: {exc}"], warnings, info
+    status_words, section_words = len(prose.split()), len(section_prose.split())
+    paragraphs = len([p for p in re.split(r"\n\s*\n", section_prose.strip()) if p.strip()])
     info.append(f"status prose: {status_words} words (at most {STATUS_WORDS})")
     info.append(f"section: {section_words} words in {paragraphs} paragraph(s) "
                 f"(at most {SECTION_WORDS} in {SECTION_PARAGRAPHS})")
@@ -174,6 +200,26 @@ def run_checks(plan, facts, status_body, section_body, old_status, old_progress,
         failures.append(f"the section is {section_words} words; the limit is {SECTION_WORDS}")
     if paragraphs > SECTION_PARAGRAPHS:
         failures.append(f"the section has {paragraphs} paragraphs; the limit is {SECTION_PARAGRAPHS}")
+    if plan.get("summary") and summary is None:
+        failures.append("the plan asks for a Zulip summary; end the section body with a ```summary block")
+    elif summary is not None and not plan.get("summary"):
+        failures.append("the plan asks for no Zulip summary; remove the ```summary block")
+    elif summary is not None and len(summary.encode("utf-8")) > files.MAX_SUMMARY_BYTES:
+        # Before `visible_length`, which is slow on long runs of unmatched brackets.
+        failures.append(f"the summary is {len(summary.encode('utf-8'))} bytes; "
+                        f"the cap is {files.MAX_SUMMARY_BYTES}")
+    elif summary is not None:
+        shown = files.visible_length(summary)
+        summary_paragraphs = len([p for p in re.split(r"\n\s*\n", summary.strip()) if p.strip()])
+        info.append(f"summary: {shown} characters on screen in {summary_paragraphs} paragraph(s) "
+                    f"(at most {SUMMARY_CHARS} in {SUMMARY_PARAGRAPHS})")
+        if shown > SUMMARY_CHARS:
+            failures.append(f"the summary reads as {shown} characters; the limit is {SUMMARY_CHARS}")
+        if summary_paragraphs > SUMMARY_PARAGRAPHS:
+            failures.append(f"the summary has {summary_paragraphs} paragraphs; the limit is {SUMMARY_PARAGRAPHS}")
+        if "summary" not in header:
+            failures.append("the summary fails the merge gate's checks and would be left out; "
+                            "the line saying why is above")
     headings = [h.strip() for h in re.findall(r"^## .*$", prose, re.M)]
     if headings != STATUS_HEADINGS:
         failures.append(f"the status prose's `##` headings are {headings}; they must be exactly {STATUS_HEADINGS}")
@@ -181,12 +227,12 @@ def run_checks(plan, facts, status_body, section_body, old_status, old_progress,
         failures.append("a body has a top-level `# ` heading; the scripts add those")
 
     base = ((plan.get("documentation") or {}).get("docs_base") or DOCS_BASE).rstrip("/") + "/"
-    supplied = supplied_urls(facts, old_status, old_progress)
+    supplied = supplied_urls(facts, old_status, old_progress) | set(indexed)
     for url in sorted(suffix_dropped(status_body + "\n" + section_body) & supplied):
         failures.append(f"a bare URL loses its final `{url[-1]}` when rendered; write it as <{url}>")
     for url in sorted(urls(status_body + "\n" + section_body)):
         if url not in supplied and url.startswith(base):
-            failures.append(f"documentation URL not copied from the facts or the previous report: {url}")
+            failures.append(f"documentation URL not copied from the facts, the tree index or the previous report: {url}")
         elif docs is not None and (why := link_problem(url, docs)):
             failures.append(f"dead documentation link ({why}): {url}")
 
@@ -210,7 +256,7 @@ def run(plan, facts_file, status_body_file, section_body_file, roadmap_dir, docs
         roadmap = pathlib.Path(roadmap_dir)
         failures, warnings, info = run_checks(
             plan, facts, status_body, section_body, read(roadmap / plan["status_path"]),
-            read(roadmap / plan["progress_path"]), docs=docs)
+            read(roadmap / plan["progress_path"]), docs=docs, indexed=tree_urls(facts, facts_file))
     for line in info:
         print(line)
     for line in warnings:

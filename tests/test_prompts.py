@@ -129,10 +129,27 @@ def test_the_progress_prompt_carries_earlier_assessments_forward():
     text = " ".join((cli.PROMPT_DIR / "progress.md").read_text().split())
     assert "ground truth for this window" in text
     assert "it did not land in this window" in text and "If a result is not in here, it did not land. " not in text
+    assert "If a result is not in here, it did not land in this window." not in text
     assert "evidence for what landed in earlier windows" in text
     assert "Carry their assessments forward unless" in text
     assert "not this window" in text and "does not become `unassessed` merely because nothing for it landed" in text
     assert "Do not claim anything the declaration list does not support." not in text
+
+
+def test_both_status_prompts_check_gaps_against_the_tree_index():
+    """PDE's STATUS called three landed results open for weeks: a truncated window hid them, and each
+    later report carried the gap forward from the one before. A gap is only a claim until the tree
+    index has been searched for it, and an absence from the window's facts is never evidence."""
+    text = " ".join((cli.PROMPT_DIR / "progress.md").read_text().split())
+    assert "`tree.file` in `__FACTS_FILE__`" in text and "`uninspected_files`" in text
+    assert "## Check every gap against the tree index" in text
+    assert "including those carried over from the previous `STATUS.md`" in text
+    assert "Absence from this window's facts is never by itself evidence that something is missing" in text
+    assert "Do not call anything missing or open without searching the tree index for it first." in text
+    assert "A milestone counts as proved when the tree index holds it, whichever window wrote it." in text
+    status = " ".join((cli.PROMPT_DIR / "status.md").read_text().split())
+    assert "search it for the target before you state any gap" in status
+    assert "a gap you cannot confirm is \"not established here\", not \"missing\"" in status
 
 
 def test_the_standalone_status_prompt_is_prose_only_and_says_so():

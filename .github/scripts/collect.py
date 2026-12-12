@@ -324,7 +324,7 @@ def resolve_section_prs(clone, area, new_progress, old_progress, repo=CODE_REPO)
 
     `window` is every PR cited on the first-parent chain `(from_sha, to_sha]`, the planner's own
     reader without the label filter. `carriable` is what the planner may carry (#58): labelled for
-    the roadmap, landed at or behind `from_sha` by a commit citing it only in `Source-PR`, and in no
+    the roadmap, landed at or behind `from_sha`, and in no
     earlier section. Labels are read only when some listed PR is outside the window.
 
     None when the section, or the history it names, cannot be read; the gate refuses on that. A

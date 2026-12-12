@@ -213,6 +213,14 @@ def render(plan, fact_data, pr_details, max_declarations=MAX_DECLARATIONS, max_b
             "that it landed earlier and is recorded here late."
         )
 
+    tree = fact_data.get("tree")
+    if tree:
+        intro.append(
+            f"The tree index `{tree['file']}`, beside the facts file, lists all {tree['declarations']} "
+            "documented declarations at the window end, one per line: name, kind, URL, first docstring "
+            "sentence. Search it before saying any target is missing or still open."
+        )
+
     decls = fact_data["declarations"]
     shown = decls[:max_declarations]
     if len(decls) > len(shown):
@@ -227,8 +235,15 @@ def render(plan, fact_data, pr_details, max_declarations=MAX_DECLARATIONS, max_b
             f"documented commit, so anything merged after it is NOT covered."
         )
     mods = counts.get("truncated_modules") or 0
+    uninspected = fact_data.get("uninspected_files") or []
     if mods:
-        notes.append(f"{mods} further modules in this window were not inspected.")
+        notes.append(
+            f"{mods} further modules in this window were not inspected"
+            + (f", {len(uninspected)} of them still present at the window end: "
+               + ", ".join(f"`{path}`" for path in uninspected) if uninspected else "")
+            + ". Their declarations are missing from the list below, so a result absent from it may "
+            "still have landed in this window."
+        )
     dropped = counts.get("truncated_declarations") or 0
     if dropped:
         notes.append(
@@ -266,8 +281,10 @@ def render(plan, fact_data, pr_details, max_declarations=MAX_DECLARATIONS, max_b
         "",
         "## Declarations that actually landed (ground truth, extracted from the diffs)",
         "",
-        "This list comes from git, not from anyone's description. Treat it as authoritative: if a",
-        "result is not here, it did not land in this window.",
+        "This list comes from git, not from anyone's description. Treat it as authoritative for what",
+        "it lists. It is not a list of what exists: a result missing from it may have landed earlier,",
+        "or in a module this window did not inspect. Never call a roadmap target missing because it",
+        "is absent here.",
         "",
         "It records where each declaration is defined, not which modules re-export it. A pull",
         "request that only adds `public import A` to a facade module makes A's declarations",

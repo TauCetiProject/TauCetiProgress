@@ -195,7 +195,7 @@ def test_a_carried_pr_keeps_its_change_when_it_landed_again_empty():
             assert by == {"TauCeti.alpha": 101, "TauCeti.beta": 102}, by
 
 
-def test_a_carried_commit_must_be_a_citation_only_commit_behind_the_window():
+def test_a_carried_commit_must_cite_its_pr_behind_the_window():
     def refused(tmp, from_sha, to_sha, prs, carried):
         try:
             facts.collect(tmp, from_sha, to_sha, pr_numbers=prs, carried=carried, docs=docs_for(to_sha))
@@ -206,13 +206,54 @@ def test_a_carried_commit_must_be_a_citation_only_commit_behind_the_window():
 
     with tempfile.TemporaryDirectory() as tmp:
         root, first, second = repo_with_two_prs(tmp)
-        refused(tmp, first, second, [102, 101], {first: 101})  # every reader saw `(#101)`
+        got = facts.collect(tmp, first, second, pr_numbers=[102, 101], carried={first: 101}, docs=docs_for(second))
+        assert got is not None  # a numbered subject is carried too: its label may have come late
+        refused(tmp, first, second, [102, 101], {first: 102})  # the commit cites another PR
     with tempfile.TemporaryDirectory() as tmp:
         root, first, second = repo_with_a_citation_only_pr(tmp)
         refused(tmp, first, second, [102, 101], {first: 102})  # the commit cites another PR
         refused(tmp, first, second, [102], {first: 101})  # not one of the plan's PRs
         refused(tmp, root, second, [102, 101], {first: 101})  # inside the window, not behind it
         refused(tmp, first, second, [102, 101], {second: 101})  # ahead of the cursor
+
+
+def test_a_carry_batch_with_nothing_attributable_gives_way_to_one_that_has():
+    from progress import plan
+
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run(["git", "init", "-q", "-b", "main", tmp], check=True, capture_output=True)
+        commit(tmp, "init", {"README.md": "x"})
+        gone = commit(tmp, "feat: gone (#100)", {"TauCeti/G.lean": ALPHA.replace("alpha", "gamma")})
+        alpha = commit(tmp, "feat: alpha (#101)", {"TauCeti/A.lean": ALPHA})
+        cursor = commit(tmp, "chore: drop (#102)", {"TauCeti/G.lean": None})
+        tip = commit(tmp, "docs: readme (#103)", {"README.md": "y"})
+        batches = [{100: [gone]}, {101: [alpha]}]
+        base = int(tip[:12], 16)
+
+        def best(first):
+            return {"from_sha": cursor, "fresh": [], "carried": batches[first], "prs": list(batches[first]),
+                    "carry_turns": 2, "carry": lambda turn: batches[(first + turn - base) % 2]}
+
+        refused(facts.EmptyWindow, lambda: facts.collect(
+            tmp, cursor, tip, pr_numbers=[100], carried={gone: 100}, docs=docs_for(tip, with_beta=False)))
+        for first in (0, 1):
+            chosen = best(first)
+            assert plan._reportable_carry(chosen, tmp, tip, docs_for(tip, with_beta=False), None, None)
+            assert (chosen["prs"], chosen["carried"]) == ([101], {101: [alpha]}), (first, chosen["prs"])
+        # With nothing attributable anywhere the roadmap is passed over and its choice left as it was.
+        batches[1] = {100: [gone]}
+        chosen = best(0)
+        assert not plan._reportable_carry(chosen, tmp, tip, docs_for(tip, with_beta=False), None, None)
+        assert chosen["prs"] == [100], chosen["prs"]
+        # A single batch is inspected too: carried work can make a roadmap the choice with nothing in it.
+        single = {**best(0), "carry_turns": 1}
+        assert not plan._reportable_carry(single, tmp, tip, docs_for(tip, with_beta=False), None, None)
+        fine = {"from_sha": cursor, "fresh": [], "carried": {101: [alpha]}, "prs": [101], "carry_turns": 1,
+                "carry": lambda turn: {101: [alpha]}}
+        assert plan._reportable_carry(fine, tmp, tip, docs_for(tip, with_beta=False), None, None)
+        nothing_carried = {"from_sha": cursor, "fresh": [103], "carried": {}, "prs": [103], "carry_turns": 1,
+                           "carry": None}
+        assert plan._reportable_carry(nothing_carried, tmp, tip, docs_for(tip, with_beta=False), None, None)
 
 
 def test_the_pr_filter_is_honoured():
@@ -640,6 +681,84 @@ def test_cli_facts_reports_a_refusal_as_an_error():
         rc, out_file = cli_facts(tmp, root, second, [101, 102], bundle_docs(second, {"TauCeti/A.lean": {}}))
         assert rc == 1, rc
         assert not out_file.exists(), "a refused window must leave no facts file behind"
+
+
+def test_modules_beyond_the_blame_budget_are_named_not_only_counted():
+    """PDE's STATUS kept reporting the pure Neumann problem as open after it landed: the window that
+    landed it touched 537 modules, only the alphabetically first 200 were inspected, and the writer
+    saw a bare count. The modules left out are named, so their declarations can be looked up."""
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run(["git", "init", "-q", "-b", "main", tmp], check=True, capture_output=True)
+        root = commit(tmp, "init", {"README.md": "x"})
+        end = commit(tmp, "feat: alpha and beta (#101)", {"TauCeti/A.lean": ALPHA,
+                                                          "TauCeti/B.lean": BETA_ONLY})
+        docs = bundle_docs(end, {"TauCeti/A.lean": {"TauCeti.alpha": ("theorem", 2, 3, ALPHA_DOC)},
+                                 "TauCeti/B.lean": {"TauCeti.beta": ("theorem", 2, 3, BETA_DOC)}})
+        original, facts.MAX_MODULES = facts.MAX_MODULES, 1
+        try:
+            got = facts.collect(tmp, root, end, docs=docs)
+        finally:
+            facts.MAX_MODULES = original
+        assert [d["name"] for d in got["declarations"]] == ["TauCeti.alpha"], got["declarations"]
+        assert got["counts"]["truncated_modules"] == 1
+        assert got["uninspected_files"] == ["TauCeti/B.lean"], got["uninspected_files"]
+
+
+BETA_ONLY = """namespace TauCeti
+/-- **Beta's theorem.** It states beta. -/
+theorem beta : True := trivial
+end TauCeti
+"""
+
+
+def test_the_tree_index_lists_what_exists_whichever_window_wrote_it():
+    """A status describes the whole roadmap, so a gap has to be checked against the tree, not this
+    window: `alpha` predates the window and `TauCeti.far` is in a module it never touched, yet both
+    are in the index, with the documentation's own URLs."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root, first, second = repo_with_two_prs(tmp)
+        far = {"TauCeti/Far/Shear.lean": {"TauCeti.far": ("theorem", 1, 1, "**Shears.** Bounded. More.")}}
+        index = pathlib.Path(tmp) / ("facts.json" + facts.TREE_SUFFIX)
+        got = facts.collect(tmp, first, second, docs=docs_for(second, extra=far), tree_path=index)
+        assert [d["name"] for d in got["declarations"]] == ["TauCeti.beta"]
+        assert got["tree"] == {"file": index.name, "source_commit": second, "modules": 2,
+                               "declarations": 3}, got["tree"]
+        lines = index.read_text().splitlines()
+        assert lines[0].startswith("# ") and second in lines[0]
+        rows = {line.split("\t")[0]: line.split("\t") for line in lines[1:]}
+        assert set(rows) == {"TauCeti.alpha", "TauCeti.beta", "TauCeti.far"}, sorted(rows)
+        assert rows["TauCeti.far"] == ["TauCeti.far", "theorem",
+                                       f"{BASE}/TauCeti/Far/Shear.html#TauCeti.far", "**Shears.** Bounded."]
+        assert rows["TauCeti.alpha"][3] == "**Alpha's theorem.** It states alpha."
+        assert "tree" not in facts.collect(tmp, first, second, docs=docs_for(second))
+
+
+def test_the_tree_index_defuses_reserved_markers_and_keeps_one_line_per_declaration():
+    with tempfile.TemporaryDirectory() as tmp:
+        root, first, second = repo_with_two_prs(tmp)
+        odd = {"TauCeti/Odd.lean": {"TauCeti.odd": ("def", 1, 1, "Has\ta tab <!--tauceti-status:v1 x\nand more")}}
+        index = pathlib.Path(tmp) / "tree.tsv"
+        facts.collect(tmp, first, second, docs=docs_for(second, extra=odd), tree_path=index)
+        row = [line for line in index.read_text().splitlines() if line.startswith("TauCeti.odd")]
+        assert len(row) == 1 and len(row[0].split("\t")) == 4, row
+        assert "tauceti-status" not in row[0] and "[marker]" in row[0], row
+
+
+def test_cli_facts_writes_the_tree_index_beside_the_facts_and_names_it():
+    with tempfile.TemporaryDirectory() as tmp:
+        root, first, second = repo_with_two_prs(tmp)
+        rc, out_file = cli_facts(tmp, root, second, [101, 102], docs_for(second))
+        assert rc == 0, rc
+        got = json.loads(out_file.read_text())
+        assert got["tree"]["file"] == "facts.json.tree.tsv" and got["uninspected_files"] == []
+        assert (out_file.parent / got["tree"]["file"]).is_file()
+
+
+def test_a_refused_window_writes_no_tree_index():
+    with tempfile.TemporaryDirectory() as tmp:
+        root, first, second = repo_with_two_prs(tmp)
+        rc, out_file = cli_facts(tmp, root, second, [101, 102], bundle_docs(second, {"TauCeti/A.lean": {}}))
+        assert rc == 1 and not (out_file.parent / ("facts.json" + facts.TREE_SUFFIX)).exists()
 
 
 for _name, _fn in sorted(globals().items()):

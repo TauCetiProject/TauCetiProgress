@@ -11,7 +11,9 @@ Each roadmap directory in
 - **`PROGRESS.md`** — an append-only log. Each section covers one window of merged PRs as a few
   holistic paragraphs, emphasising named theorems rather than listing every PR.
 
-New `PROGRESS.md` sections are announced in the **Tau Ceti > Progress logs** Zulip topic.
+Zulip hears about a roadmap at most once a week. When its unannounced sections come to 20 merged
+pull requests and seven days have passed, the next section ends with a short summary of all of them,
+and that is what is posted ([Zulip summaries](#zulip-summaries)).
 
 ## Why this repo exists
 
@@ -33,7 +35,7 @@ tauceti-progress plan   --roadmap-dir DIR pick the roadmap and the PR window
 tauceti-progress facts  --plan FILE       what declarations actually landed in the window
 tauceti-progress check  --plan FILE ...   hold the model's two bodies to the prompt and the facts
 tauceti-progress apply  --plan FILE ...   write the files, open the PR (resumable)
-tauceti-progress announce --section FILE  post a new section to Zulip (idempotent)
+tauceti-progress announce --section FILE  post a new section, or its summary, to Zulip (idempotent)
 tauceti-progress audit plan|facts|prompt|check|apply   assess one roadmap section (below)
 ```
 
@@ -83,13 +85,27 @@ bound source, which it refuses.
 
 `check --plan FILE --facts FILE --status-body FILE --section-body FILE --roadmap-dir DIR` renders
 the report as `apply` would, without committing anything, and then holds it to what the prompt asks:
-750 and 300 words, three paragraphs, the two status headings. It refuses a documentation link that
+750 and 300 words, three paragraphs, the two status headings, and, when the plan asks for one, a
+summary of at most 2000 characters on screen in three paragraphs. It refuses a documentation link that
 was not copied from the facts or the previous report, one whose declaration is not in the plan's
 pinned documentation facts, a layer the previous report assessed that is now `unassessed` against
 the same README, a report that assesses no layer, and a bare URL whose final `?` or `!` the
 rendered link would drop. Findings are printed as `FAIL:` lines and the
 exit code is 1; the writing model can run it and repair what it reports. `--no-links` skips the
 lookup in the pinned facts.
+
+### The tree index
+
+`STATUS.md` describes the whole roadmap, while the facts describe one window, and only the modules
+within the blame budget (`MAX_MODULES`) of a busy one; the modules left out are named in
+`uninspected_files`. A snapshot that judged gaps from window facts alone, and carried the previous
+snapshot's gaps forward, would keep calling a result missing for as long as the window that landed
+it was truncated. So `facts --out FILE` also writes `FILE.tree.tsv`, named under `tree` in the facts:
+every documented declaration of the pinned build, one tab-separated line each with its kind,
+canonical URL and the first sentence of its docstring. It is the whole tree at the window end
+(about 200 MB at the project's current size), and the prompt has the writer search it
+before it calls anything missing, open or not begun, including gaps carried over from the previous
+report. `check` reads it from beside the facts file and accepts its URLs as supplied.
 
 ## The window cursor is a SHA, on the docs-tracking branch
 
@@ -147,13 +163,26 @@ closed PRs: bors squash merges close PRs without setting GitHub's merged flag, w
 also appear in the closed query. Only PR numbers found on the first-parent history enter a report,
 so closing a PR without landing it does not count as progress.
 
-One kind of PR enters a report from outside its window. A mainline commit that names its PR only in a
-`Source-PR` citation was invisible to readers that looked at subjects alone, and reports written by
-them moved the cursor past it. A PR labelled for the roadmap, landed by such a commit at or behind
-the cursor, and listed in no section is carried into the next section's `prs`; the plan names it
-under `carried`, one row per such commit with its landing date, and `facts` attributes its
-declarations. The merge gate holds a section's `prs` to the same two sources: each must be cited on
-the first-parent chain of its window, or meet this carry rule.
+A PR that merged with no `roadmap/` label at all (the labeller was not running while it was open) is
+attributed by its merged commit instead: the labeller's own `classify` reads the commit message and
+paths, and the forge is asked to confirm that the PR carries no roadmap label. Any roadmap label,
+`roadmap/none` and `roadmap/Unknown` included, is kept as the answer. This applies inside a window;
+a roadmap's first window is still placed by its labelled work.
+
+One kind of PR enters a report from outside its window: one a report moved its cursor past without
+seeing. Its label came after the window closed (a relabel, or a labeller outage), or its commit named
+it only in a `Source-PR` citation that earlier readers did not look at. A PR labelled for the roadmap,
+landed at or behind the cursor, and listed in no section is carried into the next section's `prs`;
+the plan names it under `carried`, one row per commit citing it with its landing date, and `facts`
+attributes its declarations. Beyond the PRs its window already holds, a section carries at most 20.
+The backlog is ordered, PRs with a changed Lean file still in the documented commit first and then by
+earliest landing, and cut into batches of 20 (a short last batch is filled from the front); the
+documented commit picks the batch, and when `facts` can attribute nothing to it the planner moves to
+the next that it can; a roadmap with nothing attributable in any batch is passed over for that
+documented commit. The rest ride later sections. The merge gate refuses a section that carries
+more than 20. The merge gate holds a section's `prs` to the same two sources: each must be cited on
+the first-parent chain of its window, or meet this carry rule. A PR that one roadmap reported and a
+relabel then moved to another is carried there too, and so appears in both.
 
 Wall-clock time is used only for display. A cursor made of timestamps would be wrong: a worker
 clock running fast advances it past PRs whose merge times then fall *before* the stored cursor, and
@@ -275,7 +304,11 @@ which is what every report written before the header existed looks like.
 **README hash.** `readme_sha` binds an assessment to the specification it was made against: layer
 ids alone do not, since a layer's requirements can change under an unchanged heading. The consumer
 refuses a header whose hash does not match the README it reads and shows those layers as
-unassessed with that reason.
+unassessed with that reason. The hash is of the README with its section tags taken out
+(`layers.strip_tags`): a tag is a permanent name that the roadmap repository gives a section or a
+layer, an anchor `<a id="7k2qxm"></a>` glued to its heading, and it is no requirement, so tagging
+a README, or moving a tag with its section, leaves every assessment bound to it. The layer
+headings are read from the same text, and the consumer strips the tags the same way.
 
 **Umbrella areas.** An area whose directories include sub-roadmaps (RepresentationTheory's twelve)
 is one labelled area with one report, so that report is the only account of its children. A
@@ -301,6 +334,47 @@ are layers), and the site then reads those instead and the transcription is reti
 for the RepresentationTheory children too, all at once, at the umbrella's next report, provided
 the site reads sub-roadmap headers by then. Each entry can be deleted from the transcription file
 once its roadmap's report carries a header.
+
+## Zulip summaries
+
+Reports land several times a week, which the website and the coverage tracking want, but one Zulip
+message per report is more than people read. So Zulip gets summaries. `plan` asks for one, as the
+plan's `summary` entry, when the roadmap's sections since its previous summary, this report's
+included, cover at least 20 pull requests (`summary.MIN_PRS`) and at least seven days
+(`summary.MIN_DAYS`) have passed since that summary's date. A roadmap that has never had one counts
+from the sections that landed after the cutover: the first commit on the roadmap repository's `main`
+at which its `progress-announce.yml` sets `summaries: true`. The announcer posted the sections before
+it one by one. A roadmap moved to or from `Completed/` since then keeps the cursor its log had at the
+old path, provided that log is a prefix of the current one. Until that commit exists, or when the
+roadmap checkout is shallow, `plan` asks for no summary. A summary rides on a report, so a roadmap that has gathered the pull requests posts nothing
+until its next report lands.
+
+The writing model ends the section body with a ```` ```summary ```` block, at most 2000 characters as
+it reads on screen, covering the whole span. `apply` turns it into a block after the section:
+
+```
+<!--tauceti-summary:v1 {"date":"2026-12-21","from_sha":"…","roadmap":"PDE","to_sha":"…"}-->
+### Summary: 34 pull requests in 5 reports, 2026-12-14 to 2026-12-21
+
+The summary.
+```
+
+`from_sha` is where the previous summary ended, or for a roadmap's first a section boundary;
+`to_sha` is where its section ends; `date` is the day it was written, from which the next is
+counted. The header is on one line exactly as `apply` writes it, and the heading follows at once;
+the whole block is capped at 6500 bytes before anything else reads it, and its prose at 6000. The
+gate and `announce` read it with one parser (`files.parse_summary_block`). The gate checks that the
+block continues the previous summary and ends with its section, that the heading's counts are those of the sections it spans, that the date is not in the future,
+and that the prose stays under a 2400-character ceiling and obeys the section's prose rules. It
+does not check that a summary was due: a report carries one at most, so the per-report rate limit
+bounds summaries as it bounds sections. A report whose summary fails these checks, or that lacks
+the block the plan asked for, is published without one, and the next report is due one instead.
+
+The log is therefore the record of what Zulip has been sent, and the planner needs nothing from
+Zulip. `announce --summaries` posts the summary of each newly landed section, to the topic named by
+the arXiv class in the roadmap's `metadata.toml` (`math.NT` gives **Number theory**), with the
+heading's counts and dates as its lead and the id line `progress-summary-id:<Area>-<from7>-<to7>`.
+Without `--summaries` it posts every section, as before, leaving any summary out.
 
 ## Section assessments
 
@@ -602,9 +676,9 @@ mechanically-extracted declaration names rather than author prose, PR bodies are
 size-capped, reserved `tauceti-*:v1` markers are rejected in model output, and Zulip mentions are
 defused. Read these two files as a machine's summary, not as reviewed roadmap content.
 
-**The blast radius is two markdown files AND a Zulip message.** Every merged section is posted to
-**Tau Ceti > Progress logs** automatically, so accepted prose reaches an audience outside the
-repository. The post is treated as data -- mentions and bare `#123` linkifiers are defused, the
+**The blast radius is two markdown files AND a Zulip message.** The summary a merged section ends
+with is posted to Zulip automatically (every merged section, for a caller without `summaries`), so
+accepted prose reaches an audience outside the repository. The post is treated as data -- mentions and bare `#123` linkifiers are defused, the
 message is size-capped, it links both the appended log and the current roadmap status, and it is
 idempotent on a stable per-window id -- but it is a second sink and the threat model has to say so.
 

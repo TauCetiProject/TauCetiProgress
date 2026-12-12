@@ -161,6 +161,31 @@ class NativeRepository:
             query = urlencode([("state", "all"), *[("labels", str(n)) for n in label_ids[offset : offset + 50]]])
             yield from self.api.pages(self.path + "/pulls?" + query, counted=True)
 
+    def roadmap_labels(self, numbers):
+        """`{number: [roadmap label names]}` for an explicit set of numbers, one request each; None
+        for a number that is an issue. A commit subject can end in any `(#N)`, and the pull
+        request endpoint answers an issue with 404, which says nothing about its labels."""
+        self._check_binding()
+        found = {}
+        for number in numbers:
+            row = self.api.request("GET", f"{self.path}/issues/{_number(number, 'PR number')}")
+            if not isinstance(row, dict) or row.get("number") != number or "pull_request" not in row \
+                    or "labels" not in row:
+                raise Incomplete("Progress PR labels are unavailable")
+            if row["pull_request"] is None:
+                found[number] = None
+                continue
+            # Forgejo represents an empty label list as null; anything else that is not a list of
+            # named labels is no confirmation that the PR carries none.
+            raw = [] if row["labels"] is None else row["labels"]
+            if not isinstance(raw, list) or any(
+                not isinstance(label, dict) or not isinstance(label.get("name"), str) for label in raw
+            ):
+                raise Incomplete("Progress PR labels are unavailable")
+            found[number] = [label["name"] for label in raw if label["name"].casefold().startswith("roadmap/")]
+        self.revalidate()
+        return found
+
     def pr_details(self, numbers):
         self._check_binding()
         result = []
