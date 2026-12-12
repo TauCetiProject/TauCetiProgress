@@ -36,6 +36,7 @@ tauceti-progress facts  --plan FILE       what declarations actually landed in t
 tauceti-progress check  --plan FILE ...   hold the model's two bodies to the prompt and the facts
 tauceti-progress apply  --plan FILE ...   write the files, open the PR (resumable)
 tauceti-progress announce --section FILE  post a new section, or its summary, to Zulip (idempotent)
+tauceti-progress audit plan|facts|prompt|check|apply   assess one roadmap section (below)
 ```
 
 `due` is the only one that runs often; it exits 75 ("no progress") when nothing is due, matching
@@ -380,8 +381,8 @@ Without `--summaries` it posts every section, as before, leaving any summary out
 A roadmap directory may also carry **`ASSESSMENTS.md`**, an append-only file of section
 assessments. Each record is an auditor's verdict on one section, at one fingerprint of its text,
 against the content repository at one revision R. `progress/assessments.py` parses, validates and
-renders it; `progress/assess_gate.py` is its publication check. Nothing in this repository writes
-or reads the file otherwise yet.
+renders it; `progress/assess_gate.py` is its publication check; `tauceti-progress audit` (below)
+writes records into it.
 
 ```text
 <!--tauceti-assessments:v1 {"roadmap":"PowerSeries"}-->
@@ -488,6 +489,177 @@ every run but a dispatch by hand.
 `roadmap-workflows/assess-merge.yml`, pinned like `progress-merge.yml`. The gate's decision is a
 function of collected facts and does not depend on the forge; the collector and the workflows read
 GitHub's API, like the report gate's.
+
+### Auditing a section
+
+`tauceti-progress audit` assesses one section chosen by hand. It is five steps, each reading and
+writing files, so a caller can run them in order and keep every artifact. No step starts a model:
+the caller gives the prompt to one and hands its reply to `check` and `apply`.
+
+```
+audit plan   --section KEY --material FILE [--evidence KIND:REF ...] [--evidence-file FILE]
+             --code-dir DIR [--ref REF] [--source FILE] --out PLAN
+audit plan   --queue FILE [--entry N | --key KEY] --material FILE [--evidence-file FILE]
+             --code-dir DIR [--ref REF] [--source FILE] --out PLAN
+audit facts  --plan PLAN --code-dir DIR --out FACTS
+audit prompt --plan PLAN --facts FACTS                   (prints the prompt)
+audit check  --plan PLAN --facts FACTS --answer FILE     (exit 1 and a FAIL: line on a finding)
+audit apply  --plan PLAN --facts FACTS --answer FILE --roadmap-dir DIR --auditor LOGIN [--at TIME]
+audit statements [--out PATH]                            (the current statements file, see below)
+```
+
+**`plan`** reads the section's `tauceti-section-material/v1` file (the roadmap repository's
+`gen_goals.py --material KEY` prints it: the section's text, the text it inherits, its `needs`, the
+`Suggested.lean` signatures it names, `fp`, `fp_shown`, `fp_rule`, `parts` and `roadmap_commit`) and
+checks it before using it: `fp` must be the SHA-256 of the pieces the roadmap repository's
+`goals/README.md` lists (rule, opening, layer, text, each signature), recomputed from the file
+itself; `fp_shown` its first 12 digits; each `parts` entry the hash of its piece; and
+`roadmap_commit` a commit, not null. `section.focus` is the roadmap's area, `Completed/<Area>` for
+an archived one, and must agree with `roadmap.archived`; `roadmap.path` is the roadmap's own
+directory, `TauCetiRoadmap/<Area>` (or `Completed/<Area>`) or one nested under it, as
+`TauCetiRoadmap/OperatorTheory/OperatorIdeals` is under `OperatorTheory`. It then reads the
+evidence under review and fetches `facts.json.gz` from the docs base, as `plan` does for reports,
+and takes `statements.json.gz` from the shared cache described below, downloading it only for a
+build not yet cached. Both must describe one commit, R; when they do not, the site is redeploying
+and `plan` exits 76. R must be in the content checkout and reachable from `--ref` (default `origin/docgen`), and its
+`lake-manifest.json` must pin the Mathlib commit the statements file names. The plan
+(`tauceti-audit-plan/v1`) holds the material, the area and the roadmap's directory, both forms of
+the fingerprint, the evidence, R, its Mathlib commit and both pins,
+and each pinned file is kept beside it under a hash-named sibling, as with `plan --out`; keep them
+together.
+
+**The statements cache.** The statements file is tens of megabytes, so one copy per documentation
+build is kept on each host, in the facts cache (`TAUCETI_FACTS_CACHE`, or the default above), at
+`<sha256 of the docs base>/pages/<source commit>/<sha256 of the file>/statements.json.gz`. The site
+publishes no hash of the file, so discovery first reads `<docs base>/SOURCE_SHA` (41 bytes) and
+looks for a copy under that commit: one is used when its bytes hash to its directory name and its
+own `source_commit` is that commit. Otherwise the file is downloaded, written atomically into the
+cache (a corrupt copy at that name is replaced), and refused with exit 76 when it describes another
+commit than `SOURCE_SHA`. A cached build costs one 41-byte request; a new one adds the download. If
+`SOURCE_SHA` cannot be read the file is downloaded as before. Restoring a plan's pin reads the
+hash-named sibling, then the cache, then the live file.
+
+**`statements`** gives a caller the current export without planning an audit. It makes sure the
+current build's file is cached and prints
+
+```
+source_commit: <commit>
+statements_sha256: <sha256 of the compressed file>
+path: <the cached file, or PATH with --out>
+```
+
+With `--out PATH` the file is hard-linked (or copied) to PATH. It exits 0; 76 with the line
+`audit statements: documentation-generation-changed: ...` that `plan` prints when the site is
+mid-deploy; and 1 with one `audit statements: ...` line on any other failure.
+
+Evidence is `credit:<record id>` or `marker:<pull request number>` on the command line, or entries
+of a `tauceti-audit-evidence/v1` file:
+
+```json
+{"schema": "tauceti-audit-evidence/v1", "evidence": [
+  {"kind": "credit", "ref": "<credit record commit>", "record": <the tauceti-credit/v1 record>},
+  {"kind": "marker", "ref": "102", "author": "<login>", "title": "...", "body": "<pull request body>"}
+]}
+```
+
+A credit needs its record, the JSON of its commit on a credit chain of the section, and must be a
+credit of the section audited, at any fingerprint, which is what the gate accepts. A credit recorded
+at another fingerprint than the material's `fp_shown` (an earlier text of the section, such as a
+credit queued because the text was strengthened) is planned with that fingerprint as
+`recorded_fp`, `{"fp_rule", "fp"}`, and the prompt says beside it, in one line, that it was
+recorded against an earlier text and is to be judged against the text given; `check` and `apply` do
+not read it, and the record's `fp` is the material's. A marker's `body`, when given, must
+carry a `tauceti-target:v1` marker for the section; its `fp`, if any, says whether it was written
+against the text audited, which the prompt reports and nothing requires.
+
+A credit given as `credit:<record id>` alone is refused: `plan` reads the network only for the
+documentation, so a credit's record comes from the evidence file. A marker given alone is planned
+without an author or body, so its marker is not checked and its record is not independent.
+
+**From an audit queue.** `--queue FILE` takes one entry of a `tauceti-audit-queue/v1` file, as
+the worker writes it (`{"key", "fp", "fp_rule", "reason", "evidence": [{"kind", "ref"}],
+"last_assessed"?}`): the entry at position `--entry N` (from 0), the one for `--key KEY`, or the
+first. Every entry's shape is checked, and a key listed twice is refused. The chosen entry then
+stands for `--section` with one `--evidence` per piece it lists, and `plan` refuses it when it lists
+more than 20 pieces (one record's limit) or when its `fp` and `fp_rule` are not the material's
+`fp_shown` and `fp_rule`: the queue was made for another text of the section and should be
+rebuilt. `--evidence` cannot be added to an entry's evidence. Since credits need their records,
+`--queue` takes `--evidence-file` as well, which must then list exactly the entry's evidence, no
+piece missing and none added. The entry's `reason` is kept in the plan as `queue_reason` and shown
+in the prompt as one line saying why the section was queued; `check` and `apply` do not read it.
+An entry may name a credit recorded at an earlier fingerprint of the section (a `spec-changed` or
+`conflicting-assessments` entry, say); it is planned as above, with its `recorded_fp`.
+
+The fingerprint has two forms. Lists, credits (their `fp` and the `<fp>` of their ref) and target
+markers carry `fp_shown`, the first 12 digits, and so does the assessment record's `fp`. The full
+`fp` is kept in the plan, and a marker matches when the full one starts with its `fp`. Records,
+credits and markers name the area without `Completed/`. `author` is the pull request's author and
+a credit's is its record's `author`; an author that is not given is not read, and a record listing
+that evidence has `independent: false`.
+
+**`facts`** expands the evidence to declarations, from the plan's pinned copies and the content
+checkout; it reads no network. A pull request, whether a marker or one a credit names, is located on
+R's first-parent history and expanded by the report facts' attribution (`facts.collect` over the
+range from its merge commit's parent to R): the declarations that exist at R and whose source lines
+it wrote, wholly (added) or in part (revised), at most 40 per pull request. A pull request not on
+that history is listed as not landed; one to which no declaration is attributed is listed as such.
+A landed pull request also gets `absent_at_revision`, `{"names": [...], "truncated": N}`, when its
+merge commit added declaration headers whose names match no declaration at R: the names as written
+on those lines (private declarations skipped, `_root_.` dropped), at most 40, with the rest
+counted. R's documentation cannot describe an earlier commit, so these come from the diff's text;
+a written name counts as present when it is any dot-separated tail of a name in the statements
+file, which can leave a removed name out but never lists one that R has. The field is omitted when
+there are none.
+A credit's named declarations are taken as named. Each TauCeti declaration gets its statement at R
+from the statements file (module, kind, binders, type, `sorried`, `statement_sha256`) and is
+`present`, or `missing` when the file does not have it; missing declarations are listed, never
+dropped. Mathlib declarations are `unchecked`: the statements file covers TauCeti only. The facts
+(`tauceti-audit-facts/v1`) keep at most 200 declarations, those a credit names first, and statements
+of at most 2,000 characters of binders and type together, and count what was cut; they name the plan
+by its SHA-256, and the later steps refuse facts made from another plan. Over the budget, whole
+binders are kept from the front within all but the last quarter of it (less when the type is
+shorter), the first that does not fit is cut at an ellipsis and the rest are omitted and counted,
+and the type gets the remainder, cut at an ellipsis if it is longer. `statement_cut` is the number of
+characters omitted, the prompt flags each cut declaration in its heading, and `statement_sha256`
+stays that of the whole statement. The cost is one first-parent walk of R, and one
+`facts.collect` and one `git diff` per pull request.
+
+**`prompt`** prints the section's text and inherited context, the evidence, and the declarations
+with their statements, and asks, for each piece of evidence, whether it supports completion of the
+whole section, and whether the section is complete at R. The roadmap text, pull request
+descriptions, credit notes and statements are fenced and declared data, with fence lines and
+reserved markers inside them defused, as in the report context. Each pull request's
+`absent_at_revision` names are fenced as `REMOVED OR RENAMED SINCE`: context on what the evidence
+once held, which the auditor is told it cannot rely on.
+
+**`check`** holds the answer to its format: exactly one fenced `json` block holding `verdict`
+(`confirms`, `rejects`, `incomplete` or `not-assessed`), `evidence` (each piece under review judged
+exactly once, as `{"kind", "ref", "supports"}` with `supports` true, false or null), `declarations`
+(names the facts list, do not mark missing and do not list under `absent_at_revision`) and `reason`
+(the record's rules: at most 1,200 characters, no heading or HTML comment). `confirms` needs one
+piece of evidence that supports completion, names at least one declaration, none that is `sorried`,
+and at least one that is `present`, a TauCeti declaration whose statement the prompt showed; an
+answer resting on `unchecked` Mathlib declarations alone is refused, and the prompt asks for
+`not-assessed` with a reason saying the mathematics appears to be in Mathlib: unchecked statements
+establish no missing requirement, which `incomplete` is reserved for.
+`rejects` and `incomplete` give every piece `false`; `not-assessed` gives every piece `null`.
+
+**`apply`** checks the answer again, appends the record to `ASSESSMENTS.md` in the area's
+directory (`TauCetiRoadmap/<Area>`, or `Completed/<Area>` for an archived roadmap, also for a
+roadmap nested under it) in the roadmap
+checkout (which must hold `roadmap_commit` at `HEAD`) through `progress/assessments.py`, and prints
+the branch `assess/<R7>/<Area>` and the one path changed. Creating the branch, pushing and opening
+the pull request are the caller's. A `confirms` answer that judged some evidence insufficient also
+gets a `rejects` record for that evidence, so both decisions land in one update. `independent` is
+computed from `--auditor` and the evidence authors in the plan, as the gate computes it; it is
+recorded and never required. A declaration in TauCeti is recorded with its `statement_sha256`.
+
+**Forgejo.** Evidence enters as files, so marker authors, pull request bodies and credit records
+can come from either forge. Pull requests are attributed from the content checkout's history, the
+same way as for reports: `--source` takes a `tauceti-progress.source/v1` binding, which makes the
+attribution read a Forgejo content repository's citations, as a plan made from a bound
+`NativeSource` does. The gate's collector and workflows read GitHub's API only, so an assessment
+of Forgejo-sourced evidence cannot be published through them yet.
 
 ## Trust boundary
 
