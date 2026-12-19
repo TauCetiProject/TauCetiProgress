@@ -37,7 +37,7 @@ _PIN_RE = re.compile(r"\A(\S+)@([0-9a-f]{40})\Z")
 # The statements format's normalisation, verbatim: string and character literals and `«…»` are
 # kept whole, any other line break with its indentation is one space.
 _LAYOUT_RE = re.compile(
-    r"""("(?:\\.|[^"\\])*"|(?<![\w'!?])'(?:\\(?:[\\"'nrt]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4})|[^\\'])'|«[^»]*»)|\r?\n[ \t]*""",
+    r"""("(?:\\.|[^"\\])*"|(?<![\w'!?\u0391-\u03fb\u1d62-\u1d6a\u1f00-\u1ffe\u2080-\u209c\u2100-\u214f\u2c7c\U0001d49c-\U0001d59f])'(?:\\(?:[\\"'nrt]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4})|[^\\'])'|«[^»]*»)|\r?\n[ \t]*""",
     re.S)
 
 

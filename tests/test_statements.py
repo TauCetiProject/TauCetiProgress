@@ -96,12 +96,17 @@ def test_statements_hash_follows_the_export_rule():
 def test_statements_hash_reads_literals_and_escaped_identifiers_as_units():
     # The producer's docs-facts.md holds this text verbatim.
     assert statements._LAYOUT_RE.pattern == (
-        r"""("(?:\\.|[^"\\])*"|(?<![\w'!?])'(?:\\(?:[\\"'nrt]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4})|[^\\'])'|«[^»]*»)|\r?\n[ \t]*""")
+        r"""("(?:\\.|[^"\\])*"|(?<![\w'!?\u0391-\u03fb\u1d62-\u1d6a\u1f00-\u1ffe\u2080-\u209c\u2100-\u214f\u2c7c\U0001d49c-\U0001d59f])'(?:\\(?:[\\"'nrt]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4})|[^\\'])'|«[^»]*»)|\r?\n[ \t]*""")
     assert statements._LAYOUT_RE.flags & re.S
     sha = statements.statement_sha256
 
     def normalised(type_text, expected):
         assert sha([], type_text) == hashlib.sha256((": " + expected).encode()).hexdigest(), type_text
+
+    # a prime after one of Lean's letter-like symbols or subscripts ends the name
+    for name in ["f℘'", "x₁'"]:
+        literal = ' \'"\' "a\n  b"'
+        normalised(name + literal + " ", name + literal)
 
     assert sha([], "'«' = '«' ∧ True ∧ '»' = '»'") == sha([], "'«' = '«' ∧\n  True ∧ '»' = '»'")
     assert sha([], "'«' = '«' ∧ True") != sha([], "'«' = '»' ∧ True")
