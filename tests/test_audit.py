@@ -110,7 +110,7 @@ def facts_bundle(source):
 
 
 def statement(module, kind, args, type_text, sorried=False):
-    return {"module": module, "kind": kind, "args": args, "type": type_text, "sorried": sorried,
+    return {"module": module, "kind": kind, "args": args, "extends": [], "type": type_text, "sorried": sorried,
             "statement_sha256": statements.statement_sha256(args, type_text)}
 
 
@@ -657,8 +657,8 @@ def test_facts_cap_the_bundle_and_say_what_was_cut():
 
 def _statement_info(binders, type_text):
     args = [{"binder": b, "implicit": False} for b in binders]
-    return {"module": "TauCeti.M", "kind": "theorem", "args": args, "type": type_text, "sorried": False,
-            "statement_sha256": statements.statement_sha256(args, type_text)}
+    return {"module": "TauCeti.M", "kind": "theorem", "args": args, "extends": [], "type": type_text,
+            "sorried": False, "statement_sha256": statements.statement_sha256(args, type_text)}
 
 
 def _shown(view):

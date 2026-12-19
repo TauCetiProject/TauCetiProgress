@@ -33,9 +33,9 @@ BASE = "https://docs.example/docs"
 MATHLIB = "5eed5ee" + "0" * 33
 
 
-def statement(module, kind, args, type_text, sorried=False):
-    return {"module": module, "kind": kind, "args": args, "type": type_text, "sorried": sorried,
-            "statement_sha256": statements.statement_sha256(args, type_text)}
+def statement(module, kind, args, type_text, sorried=False, parents=()):
+    return {"module": module, "kind": kind, "args": args, "extends": list(parents), "type": type_text,
+            "sorried": sorried, "statement_sha256": statements.statement_sha256(args, type_text, parents)}
 
 
 def statements_bundle(source, mathlib=MATHLIB):
@@ -43,6 +43,8 @@ def statements_bundle(source, mathlib=MATHLIB):
         "TauCeti.alpha": statement("TauCeti.A", "theorem", [{"binder": "{R : Type}", "implicit": True}],
                                    "Algebra R (RestrictedSeries R)"),
         "TauCeti.beta": statement("TauCeti.A", "theorem", [], "IsUniversal eval", sorried=True),
+        "TauCeti.Gamma": statement("TauCeti.A", "structure", [{"binder": "(p : P)", "implicit": False}],
+                                   "Prop", parents=["InnerFibration p"]),
     }
     data = {"schema": statements.SCHEMA, "source_commit": source, "toolchain": "leanprover/lean4:v4.0.0",
             "doc_gen": "https://example/doc-gen4@" + "d" * 40,
@@ -62,6 +64,26 @@ def test_statements_hashes_are_recomputed():
         assert "statement_sha256" in str(exc), exc
     else:
         raise AssertionError("a statement whose hash does not match was accepted")
+
+
+def test_statements_parents_are_part_of_the_hash():
+    good = statements.Statements(base=BASE, opener=lambda url: statements_bundle("a" * 40))
+    assert good.get("TauCeti.Gamma")["extends"] == ["InnerFibration p"]
+    assert statements.statement_sha256([{"binder": "(p : P)", "implicit": False}], "Prop", ["A p", "B"]) == \
+        hashlib.sha256(b"(p : P) extends A p, B : Prop").hexdigest()
+    assert statements.statement_sha256([], "True", []) == hashlib.sha256(b": True").hexdigest()
+    for mutate, message in [(lambda g: g.update(extends=["Other p"]), "statement_sha256"),
+                            (lambda g: g.pop("extends"), "invalid extends"),
+                            (lambda g: g.update(extends=[""]), "invalid extends")]:
+        data = json.loads(gzip.decompress(statements_bundle("a" * 40)))
+        mutate(data["declarations"]["TauCeti.Gamma"])
+        raw = gzip.compress(json.dumps(data).encode())
+        try:
+            statements.Statements(base=BASE, opener=lambda url, raw=raw: raw)
+        except Exception as exc:  # noqa: BLE001
+            assert message in str(exc), exc
+        else:
+            raise AssertionError(f"accepted a statement with {message}")
 
 
 def test_statements_hash_follows_the_export_rule():

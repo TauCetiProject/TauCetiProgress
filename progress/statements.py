@@ -51,9 +51,11 @@ class StatementsChanged(docs_mod.DocsGenerationChanged):
                      "saved copy unavailable; replan the audit",)
 
 
-def statement_sha256(args, type_text):
-    """The export's `statement_sha256`, recomputed from `args` and `type` as its format defines."""
-    text = " ".join([a["binder"] for a in args] + [":", type_text])
+def statement_sha256(args, type_text, parents=()):
+    """The export's `statement_sha256`, recomputed from `args`, `extends` and `type` as its format
+    defines."""
+    extends = ["extends", ", ".join(parents)] if parents else []
+    text = " ".join([a["binder"] for a in args] + extends + [":", type_text])
     text = _LAYOUT_RE.sub(lambda m: m.group(1) or " ", text).strip(" ")
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -79,10 +81,13 @@ def _check_declaration(name, info):
     _require(isinstance(args, list) and all(
         isinstance(a, dict) and isinstance(a.get("binder"), str) and type(a.get("implicit")) is bool
         for a in args), f"statements: invalid args for {name}")
+    parents = info.get("extends")
+    _require(isinstance(parents, list) and all(isinstance(p, str) and p for p in parents),
+             f"statements: invalid extends for {name}")
     _require(type(info.get("sorried")) is bool, f"statements: invalid sorried flag for {name}")
     digest = info.get("statement_sha256")
     _require(isinstance(digest, str) and _SHA64.match(digest)
-             and digest == statement_sha256(args, info["type"]),
+             and digest == statement_sha256(args, info["type"], parents),
              f"statements: statement_sha256 of {name} is not the hash of its statement")
 
 

@@ -478,7 +478,8 @@ def _statement_view(info):
     args = [dict(a) for a in info["args"]]
     type_text = info["type"]
     size = sum(len(a["binder"]) for a in args) + len(type_text)
-    view = {"module": info["module"], "kind": info["kind"], "args": args, "type": type_text,
+    view = {"module": info["module"], "kind": info["kind"], "args": args,
+            "extends": list(info["extends"]), "type": type_text,
             "sorried": info["sorried"], "statement_sha256": info["statement_sha256"], "statement_cut": 0}
     if size <= MAX_STATEMENT_CHARS:
         return view
@@ -723,7 +724,8 @@ def _context_text(value):
 
 def _statement_text(d):
     more = [f"… and {d['binders_omitted']} more binders"] if d.get("binders_omitted") else []
-    head = " ".join([d["name"]] + [a["binder"] for a in d.get("args") or []] + more)
+    parents = ["extends", ", ".join(d["extends"])] if d.get("extends") else []
+    head = " ".join([d["name"]] + [a["binder"] for a in d.get("args") or []] + more + parents)
     return f"{head} : {d['type']}"
 
 
