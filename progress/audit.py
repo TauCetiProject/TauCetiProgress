@@ -599,16 +599,17 @@ def _pull_declarations(code_dir, number, revision, docs, history, source, presen
 
 
 def _history_number(pull, history):
-    """How the history read names `pull`: a qualified pull request of the repository the source
-    binding reads is a number there (`window.first_parent_prs`), any other pull request as given."""
-    if not isinstance(pull, str) or history.get("repository") is None:
+    """How the history read names `pull` (`window.citation_number`, as `first_parent_prs` does): a
+    qualified pull request is a number of the report repository when it is that repository's or the
+    migration map sends it there, and otherwise stays its key."""
+    if not isinstance(pull, str):
         return pull
     from .provenance import PullSource
 
-    cited = PullSource.parse(pull)
-    if cited.repository.key == history["repository"].key and cited.native_id == history.get("repository_id"):
-        return cited.number
-    return pull
+    try:
+        return window.citation_number(PullSource.parse(pull), **history)
+    except window.GitError:
+        return pull
 
 
 def absent_names(facts):

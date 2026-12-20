@@ -202,6 +202,9 @@ def check_record(record, reason, area=None):
         if item["kind"] == "credit":
             _text(item["ref"], _CREDIT_REF_RE, "credit evidence ref")
         else:
+            # Stored refs are strings, as section_state and the Worker read them.
+            if not isinstance(item["ref"], str):
+                _fail(f"marker evidence ref must be a string, got {item['ref']!r}")
             marker_pull(item["ref"])
         if (item["kind"], item["ref"]) in seen:
             _fail(f"evidence {item['kind']} {item['ref']} is listed twice")

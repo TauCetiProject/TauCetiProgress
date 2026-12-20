@@ -667,6 +667,23 @@ def test_a_forgejo_marker_is_found_through_a_source_binding_of_its_own_repositor
         assert pull["number"] == FORGEJO_PR
 
 
+def test_a_forgejo_marker_is_found_through_the_history_migration():
+    """A migration map that renumbers the Forgejo pull request into the report repository is how the
+    history read names it; the audit looks it up by that number and keeps the qualified ref."""
+    subject = "feat: beta\n\nSource-PR: forgejo:https://git.taucetiproject.org/TauCetiProject/TauCeti@1#7"
+    with tempfile.TemporaryDirectory() as tmp:
+        w = World(tmp, beta_subject=subject)
+        mapping = pathlib.Path(tmp) / "map.json"
+        mapping.write_text(json.dumps({"schema": "tauceti-progress.migration/v1", "mappings": [
+            {"from": FORGEJO_PR, "to": "github:https://github.com/TauCetiProject/TauCeti#42"}]}))
+        evidence_file(w.evidence, marker_ref=FORGEJO_PR)
+        with patch.dict(os.environ, TAUCETI_PROGRESS_HISTORY_MAP=str(mapping)):
+            w.ready()
+        [pull] = {r["ref"]: r for r in w.load("facts")["evidence"]}[FORGEJO_PR]["pulls"]
+        assert pull["status"] == "expanded" and pull["declarations"] == ["TauCeti.beta"], pull
+        assert pull["number"] == FORGEJO_PR
+
+
 def test_a_marker_ref_must_name_a_repository_that_lands_on_the_mainline():
     for ref in ("forgejo:https://git.taucetiproject.org/taucetiproject/tauceti@2#7",
                 "forgejo:https://elsewhere.example/taucetiproject/tauceti@1#7",

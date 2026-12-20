@@ -156,6 +156,7 @@ def test_field_shapes():
                 "taucetiproject/tauceti#7", "#7", "forgejo:https://x/a/b@1#0",
                 "github:https://github.com/team/math@7#31"):  # no GitHub reader but the content repository's
         raises(lambda: record(evidence=[{"kind": "marker", "ref": ref}]), "marker evidence ref")
+    raises(lambda: record(evidence=[{"kind": "marker", "ref": 7}]), "must be a string")
 
 
 def test_independent_is_stated_for_listed_evidence_and_null_without():

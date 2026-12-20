@@ -311,6 +311,28 @@ def _sources(rows, legacy_repository, migration=None, *, include_uncited=False, 
     return out
 
 
+def citation_number(citation, *, repository=None, repository_id=None, migration=None, **_history):
+    """How `first_parent_prs` names the pull request `citation` cites, with the same defaults: its
+    report-repository number, directly or through the migration map, else the qualified key of a
+    commit source. Raises GitError for a citation it would refuse."""
+    if repository is None:
+        from .gh import CODE_REPO
+        try:
+            repository = RepositoryRef(GITHUB, CODE_REPO)
+        except ValueError:
+            raise GitError("configured report repository is invalid") from None
+    migration = migration if migration is not None else current_migration()
+    try:
+        try:
+            return migration.number(citation, repository, repository_id)
+        except ProvenanceError:
+            if (citation.repository.key, citation.native_id) not in commit_sources():
+                raise
+            return citation.key
+    except ProvenanceError as error:
+        raise GitError(str(error)) from None
+
+
 def first_parent_prs(repo_dir, revision, *, repository=None, legacy_repository=None, legacy_through=None,
                      migration=None, include_uncited=False, repository_id=None):
     """Current-source numbers only after origin checking or an explicit import map.
