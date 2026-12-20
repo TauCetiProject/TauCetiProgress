@@ -74,8 +74,8 @@ def marker_pull(ref):
         source = PullSource.parse(ref)
     except ProvenanceError:
         source = None
-    if source is None or source.native_id is None or source.key != ref \
-            or not ref.startswith(("github:", "forgejo:")):
+    # Forgejo only: the gate's collector reads another GitHub repository with no reader of its own.
+    if source is None or source.native_id is None or source.key != ref or not ref.startswith("forgejo:"):
         _fail("marker evidence ref must be a pull request number, or a qualified pull request "
               f"`forgejo:https://<origin>/<owner>/<repo>@<id>#<n>` in canonical form, got {ref!r}")
     return ref

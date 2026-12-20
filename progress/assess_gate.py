@@ -175,7 +175,8 @@ def check_evidence(added, evidence_facts, auditor):
 
     A credit's author is the `author` of its record, read from the claims repository at a commit on
     a credit chain of the record's section. A marker's author is the author of the pull request
-    that carries it, on GitHub or on Forgejo, whose logins are GitHub's. An author that could not be read makes
+    that carries it on GitHub; one on Forgejo is unknown, since a Forgejo login can be renamed and
+    reused and its GitHub account is readable only by a site administrator. An author that could not be read makes
     a record not independent; it is not a refusal by itself.
     """
     matched = []
@@ -206,7 +207,10 @@ def check_evidence(added, evidence_facts, auditor):
                 if fact.get("kind") != "credit" or (fact.get("focus"), fact.get("id")) != (
                         section["focus"], section["id"]):
                     _refuse(f"credit {item['ref'][:12]} is not a credit of the section the record judges")
-            authors.append((key, fact.get("author")))
+            # A Forgejo login is no GitHub login: it can be renamed and reused, and the link to a
+            # GitHub account is readable only by a site administrator. Such an author is unknown.
+            unread = item["kind"] == "marker" and isinstance(assessments.marker_pull(item["ref"]), str)
+            authors.append((key, None if unread else fact.get("author")))
         stated = record["independent"]
         if stated == assessments.independence((a for _, a in authors), auditor):
             continue

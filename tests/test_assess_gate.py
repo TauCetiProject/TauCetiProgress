@@ -230,16 +230,17 @@ FORGEJO_PR = "forgejo:https://git.taucetiproject.org/taucetiproject/tauceti@1#7"
 
 
 def test_a_marker_on_a_forgejo_queue_pull_request_is_evidence():
-    """A pull request the Forgejo queue landed is cited by its qualified key; its author is compared
-    with the auditor like a GitHub one, since Forgejo accounts sign in with GitHub."""
-    new = OLD + assessments.render_record(*entry(verdict="confirms",
-                                                 evidence=[{"kind": "marker", "ref": FORGEJO_PR}]))
-    result = call(new=new, evidence={f"marker:{FORGEJO_PR}": marker_fact()})
-    assert [m["ref"] for m in result["markers"]] == [FORGEJO_PR]
+    """A pull request the Forgejo queue landed is cited by its qualified key. Its author is unknown,
+    whatever login Forgejo reports, since a Forgejo login is not a GitHub login."""
+    evidence = [{"kind": "marker", "ref": FORGEJO_PR}]
+    new = OLD + assessments.render_record(*entry(verdict="confirms", evidence=evidence, independent=False))
+    for author in (WRITER, AUDITOR, None):
+        result = call(new=new, evidence={f"marker:{FORGEJO_PR}": marker_fact(author=author)})
+        assert [m["ref"] for m in result["markers"]] == [FORGEJO_PR]
     refuses(lambda: call(new=new, evidence={f"marker:{FORGEJO_PR}": marker_fact(markers=[])}),
             "https://git.taucetiproject.org/taucetiproject/tauceti/pulls/7 carries no target marker")
-    refuses(lambda: call(new=new, evidence={f"marker:{FORGEJO_PR}": marker_fact(author=AUDITOR)}),
-            f"wrote evidence marker:{FORGEJO_PR}")
+    claimed = OLD + assessments.render_record(*entry(verdict="confirms", evidence=evidence))
+    refuses(lambda: call(new=claimed, evidence={f"marker:{FORGEJO_PR}": marker_fact()}), "independent")
 
 
 def test_a_marker_outside_the_commit_sources_is_refused():
@@ -557,7 +558,7 @@ def test_collector_reads_a_forgejo_marker_from_its_commit_source_only():
     pulls = {("taucetiproject/tauceti", 7): row}
     with fake_api({}, {}), fake_forgejo({"taucetiproject/tauceti": 1}, pulls) as built:
         fact = collect_assess.marker_fact(FORGEJO_PR, CODE)
-        assert fact["author"] == WRITER and [m["id"] for m in fact["markers"]] == ["PowerSeries.0.1"]
+        assert fact["author"] is None and [m["id"] for m in fact["markers"]] == ["PowerSeries.0.1"]
         assert built == ["https://git.taucetiproject.org"]
         assert collect_assess.marker_fact(FORGEJO_PR.replace("#7", "#8"), CODE) is None
         # Another host, or the same name under another native ID, is never read.

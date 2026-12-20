@@ -286,7 +286,8 @@ def _marker_item(ref, detail, material):
             fp = m["fp"]
             m["same_text"] = (None if not isinstance(fp, str) or len(fp) < FP_SHOWN
                               else material["fp"].startswith(fp))
-    author = detail.get("author")
+    # A Forgejo login is not a GitHub login, so the author is unknown, as the gate has it.
+    author = None if isinstance(assessments.marker_pull(ref), str) else detail.get("author")
     title = detail.get("title")
     return {"kind": "marker", "ref": ref,
             "author": author if isinstance(author, str) and author else None,
@@ -597,6 +598,19 @@ def _pull_declarations(code_dir, number, revision, docs, history, source, presen
             **gone}, decls
 
 
+def _history_number(pull, history):
+    """How the history read names `pull`: a qualified pull request of the repository the source
+    binding reads is a number there (`window.first_parent_prs`), any other pull request as given."""
+    if not isinstance(pull, str) or history.get("repository") is None:
+        return pull
+    from .provenance import PullSource
+
+    cited = PullSource.parse(pull)
+    if cited.repository.key == history["repository"].key and cited.native_id == history.get("repository_id"):
+        return cited.number
+    return pull
+
+
 def absent_names(facts):
     """`{name: [pull request numbers]}` for every name the facts list as absent at R."""
     out = {}
@@ -654,8 +668,9 @@ def collect(plan, code_dir, *, docs, statements, plan_sha256):
             if number not in pulls_seen:
                 if present is None:
                     present = name_suffixes(statements.declarations)
-                pulls_seen[number] = _pull_declarations(code_dir, number, revision, docs, history, source,
-                                                        present)
+                lookup = _history_number(number, history)
+                row, decls = _pull_declarations(code_dir, lookup, revision, docs, history, source, present)
+                pulls_seen[number] = ({**row, "number": number}, decls)
             row, decls = pulls_seen[number]
             pulls.append(row)
             for d in sorted(decls, key=lambda d: (0 if d["doc"] else 1, d["name"])):

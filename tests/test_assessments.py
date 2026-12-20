@@ -153,7 +153,8 @@ def test_field_shapes():
     record(evidence=[{"kind": "marker", "ref": "forgejo:https://git.taucetiproject.org/taucetiproject/tauceti@1#7"}])
     for ref in ("forgejo:https://git.taucetiproject.org/TauCetiProject/TauCeti@1#7",  # not canonical
                 "forgejo:https://git.taucetiproject.org/taucetiproject/tauceti#7",  # no native ID
-                "taucetiproject/tauceti#7", "#7", "forgejo:https://x/a/b@1#0"):
+                "taucetiproject/tauceti#7", "#7", "forgejo:https://x/a/b@1#0",
+                "github:https://github.com/team/math@7#31"):  # no GitHub reader but the content repository's
         raises(lambda: record(evidence=[{"kind": "marker", "ref": ref}]), "marker evidence ref")
 
 
