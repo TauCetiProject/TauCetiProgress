@@ -156,11 +156,8 @@ def marker_fact(ref, repo=CODE_REPO):
     pull_ref = assessments.marker_pull(ref)
     if isinstance(pull_ref, str):
         pull = forgejo_pull(pull_ref)
-        if pull is None:
-            return None
-        # Its login is not a GitHub login (see assess_gate.check_evidence): the author is unknown.
-        return {"author": None, "markers": target_markers(pull.get("body"))}
-    pull = api_or_none(f"repos/{repo}/pulls/{pull_ref}")
+    else:
+        pull = api_or_none(f"repos/{repo}/pulls/{pull_ref}")
     if pull is None:
         return None
     return {"author": (pull.get("user") or {}).get("login"), "markers": target_markers(pull.get("body"))}
@@ -168,7 +165,9 @@ def marker_fact(ref, repo=CODE_REPO):
 
 def forgejo_pull(ref):
     """The pull request a qualified ref names, read without a token, or None when its repository is
-    not a commit source, no longer has the native ID cited, or has no such pull request."""
+    not a commit source, no longer has the native ID cited, or has no such pull request. Forgejo
+    serves `user.login` and `body` in GitHub's shape, and its logins are taken to be GitHub's:
+    accounts are activated only by signing in with GitHub (see assess_gate.check_evidence)."""
     from tauceti_tools.forge import ForgeError, Forgejo
 
     from progress.provenance import PullSource, commit_sources

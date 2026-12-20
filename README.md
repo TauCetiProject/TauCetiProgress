@@ -442,8 +442,8 @@ base branch plus one to twenty records, and the whole file must parse. Every add
   carry a `tauceti-target:v1` marker whose `focus` and `id` are the record's `section`;
 - states `independent` truly. A credit's author is the `author` of its record, read from the
   claims repository at that commit on the credit chain; a marker's author is the author of the
-  content repository's pull request, and unknown for one on Forgejo. The gate computes the value
-  from those authors and refuses a record that states anything else, in either direction.
+  pull request, on either forge. The gate computes the value from those authors and refuses
+  a record that states anything else, in either direction.
 
 An auditor may judge evidence it wrote, and an evidence author that cannot be read is not a
 refusal: projects whose workers and auditors publish from one account would otherwise have every
@@ -666,10 +666,11 @@ the form the report facts already give such a pull request:
 repository's native ID). Only repositories in `TAUCETI_PROGRESS_COMMIT_SOURCES` (by default that
 Forgejo repository) can be cited; the gate refuses any other, and its collector reads such a pull
 request anonymously from that forge, after checking that the repository still has the native ID
-cited, and asks no other host. Its author is recorded as unknown, so the record is not independent:
-a Forgejo login can be renamed and reused, and the GitHub account behind it is readable only by a
-site administrator. With `--source` bound to that same repository, the audit finds the pull request
-by its number there, as the history read names it.
+cited, and asks no other host. Forgejo accounts are activated only by signing in with GitHub, so a
+Forgejo author is compared with the auditor like a GitHub one (case-insensitively). That rests on
+the Forgejo login being the GitHub login: a Forgejo account renamed, or a login reused by another
+account, is not detected. With `--source` bound to that same repository, the audit finds the pull
+request by its number there, as the history read names it.
 
 ## Trust boundary
 

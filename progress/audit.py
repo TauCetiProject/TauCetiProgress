@@ -286,8 +286,7 @@ def _marker_item(ref, detail, material):
             fp = m["fp"]
             m["same_text"] = (None if not isinstance(fp, str) or len(fp) < FP_SHOWN
                               else material["fp"].startswith(fp))
-    # A Forgejo login is not a GitHub login, so the author is unknown, as the gate has it.
-    author = None if isinstance(assessments.marker_pull(ref), str) else detail.get("author")
+    author = detail.get("author")
     title = detail.get("title")
     return {"kind": "marker", "ref": ref,
             "author": author if isinstance(author, str) and author else None,

@@ -631,8 +631,8 @@ def test_a_marker_on_a_forgejo_queue_pull_request_is_expanded_like_a_github_one(
         plan = w.load("plan")
         marker = next(e for e in plan["evidence"] if e["kind"] == "marker")
         assert marker["ref"] == FORGEJO_PR and marker["pulls"] == [FORGEJO_PR]
-        # A Forgejo login is not a GitHub login, whatever the evidence file says.
-        assert marker["author"] is None
+        # Its Forgejo login is kept, and compared with the auditor's like a GitHub one.
+        assert marker["author"] == AUDITOR
         assert [e["kind"] for e in plan["evidence"]] == ["credit", "marker"]
         facts = w.load("facts")
         [pull] = {r["ref"]: r for r in facts["evidence"]}[FORGEJO_PR]["pulls"]

@@ -230,17 +230,25 @@ FORGEJO_PR = "forgejo:https://git.taucetiproject.org/taucetiproject/tauceti@1#7"
 
 
 def test_a_marker_on_a_forgejo_queue_pull_request_is_evidence():
-    """A pull request the Forgejo queue landed is cited by its qualified key. Its author is unknown,
-    whatever login Forgejo reports, since a Forgejo login is not a GitHub login."""
+    """A pull request the Forgejo queue landed is cited by its qualified key; its author is compared
+    with the auditor like a GitHub one (case-insensitively), since Forgejo accounts sign in with GitHub."""
     evidence = [{"kind": "marker", "ref": FORGEJO_PR}]
-    new = OLD + assessments.render_record(*entry(verdict="confirms", evidence=evidence, independent=False))
-    for author in (WRITER, AUDITOR, None):
-        result = call(new=new, evidence={f"marker:{FORGEJO_PR}": marker_fact(author=author)})
-        assert [m["ref"] for m in result["markers"]] == [FORGEJO_PR]
+    new = OLD + assessments.render_record(*entry(verdict="confirms", evidence=evidence))
+    result = call(new=new, evidence={f"marker:{FORGEJO_PR}": marker_fact()})
+    assert [m["ref"] for m in result["markers"]] == [FORGEJO_PR]
     refuses(lambda: call(new=new, evidence={f"marker:{FORGEJO_PR}": marker_fact(markers=[])}),
             "https://git.taucetiproject.org/taucetiproject/tauceti/pulls/7 carries no target marker")
-    claimed = OLD + assessments.render_record(*entry(verdict="confirms", evidence=evidence))
-    refuses(lambda: call(new=claimed, evidence={f"marker:{FORGEJO_PR}": marker_fact()}), "independent")
+    for own in (AUDITOR, AUDITOR.upper()):
+        refuses(lambda: call(new=new, evidence={f"marker:{FORGEJO_PR}": marker_fact(author=own)}),
+                f"wrote evidence marker:{FORGEJO_PR}")
+    refuses(lambda: call(new=new, evidence={f"marker:{FORGEJO_PR}": marker_fact(author=None)}),
+            f"the author of evidence marker:{FORGEJO_PR} could not be read")
+    not_independent = OLD + assessments.render_record(*entry(verdict="confirms", evidence=evidence,
+                                                             independent=False))
+    for author in (AUDITOR.upper(), None):
+        assert call(new=not_independent, evidence={f"marker:{FORGEJO_PR}": marker_fact(author=author)})["records"]
+    refuses(lambda: call(new=not_independent, evidence={f"marker:{FORGEJO_PR}": marker_fact()}),
+            "says independent: false")
 
 
 def test_a_marker_outside_the_commit_sources_is_refused():
@@ -558,7 +566,7 @@ def test_collector_reads_a_forgejo_marker_from_its_commit_source_only():
     pulls = {("taucetiproject/tauceti", 7): row}
     with fake_api({}, {}), fake_forgejo({"taucetiproject/tauceti": 1}, pulls) as built:
         fact = collect_assess.marker_fact(FORGEJO_PR, CODE)
-        assert fact["author"] is None and [m["id"] for m in fact["markers"]] == ["PowerSeries.0.1"]
+        assert fact["author"] == WRITER and [m["id"] for m in fact["markers"]] == ["PowerSeries.0.1"]
         assert built == ["https://git.taucetiproject.org"]
         assert collect_assess.marker_fact(FORGEJO_PR.replace("#7", "#8"), CODE) is None
         # Another host, or the same name under another native ID, is never read.
