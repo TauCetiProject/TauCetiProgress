@@ -226,6 +226,31 @@ def test_allows_every_verdict():
                         evidence={})["records"], verdict
 
 
+FORGEJO_PR = "forgejo:https://git.taucetiproject.org/taucetiproject/tauceti@1#7"
+
+
+def test_a_marker_on_a_forgejo_queue_pull_request_is_evidence():
+    """A pull request the Forgejo queue landed is cited by its qualified key; its author is compared
+    with the auditor like a GitHub one, since Forgejo accounts sign in with GitHub."""
+    new = OLD + assessments.render_record(*entry(verdict="confirms",
+                                                 evidence=[{"kind": "marker", "ref": FORGEJO_PR}]))
+    result = call(new=new, evidence={f"marker:{FORGEJO_PR}": marker_fact()})
+    assert [m["ref"] for m in result["markers"]] == [FORGEJO_PR]
+    refuses(lambda: call(new=new, evidence={f"marker:{FORGEJO_PR}": marker_fact(markers=[])}),
+            "https://git.taucetiproject.org/taucetiproject/tauceti/pulls/7 carries no target marker")
+    refuses(lambda: call(new=new, evidence={f"marker:{FORGEJO_PR}": marker_fact(author=AUDITOR)}),
+            f"wrote evidence marker:{FORGEJO_PR}")
+
+
+def test_a_marker_outside_the_commit_sources_is_refused():
+    """Only the content repository and the repositories that land on its mainline can be cited."""
+    for ref in ("forgejo:https://git.taucetiproject.org/taucetiproject/tauceti@2#7",
+                "forgejo:https://elsewhere.example/taucetiproject/tauceti@1#7"):
+        new = OLD + assessments.render_record(*entry(evidence=[{"kind": "marker", "ref": ref}]))
+        refuses(lambda: call(new=new, evidence={f"marker:{ref}": marker_fact()}),
+                "outside the content repository")
+
+
 def test_records_whether_the_auditor_wrote_the_evidence():
     """An auditor may judge its own evidence; `independent` says so, and is checked, not trusted."""
     own = {f"credit:{CREDIT}": credit_fact(author=AUDITOR.upper())}
@@ -492,6 +517,65 @@ def test_collector_reads_the_target_markers_of_a_cited_pull_request():
         assert collect_assess.marker_fact(7, CODE) == {"author": WRITER, "markers": []}
     with fake_api({}, {}):
         assert collect_assess.marker_fact(7, CODE) is None
+
+
+@contextlib.contextmanager
+def fake_forgejo(repos, pulls):
+    """`tauceti_tools.forge.Forgejo` answering from `repos` (name -> id) and `pulls` ((name, n) -> row);
+    anything else is a 404. Records the origins it was built for."""
+    from tauceti_tools import forge
+
+    built = []
+
+    class Fake:
+        def __init__(self, origin, **kwargs):
+            built.append(origin.url)
+
+        def repository(self, ref):
+            if ref.name.lower() not in repos:
+                raise forge.ForgeError("Forgejo GET returned HTTP 404", status=404)
+            return {"id": repos[ref.name.lower()], "full_name": ref.name}
+
+        def pull(self, ref, number):
+            row = pulls.get((ref.name.lower(), number))
+            if row is None:
+                raise forge.ForgeError("Forgejo GET returned HTTP 404", status=404)
+            if isinstance(row, BaseException):
+                raise row
+            return row
+
+    saved, forge.Forgejo = forge.Forgejo, Fake
+    try:
+        yield built
+    finally:
+        forge.Forgejo = saved
+
+
+def test_collector_reads_a_forgejo_marker_from_its_commit_source_only():
+    body = '<!--tauceti-target:v1 {"focus":"PowerSeries","id":"PowerSeries.0.1"}-->'
+    row = {"number": 7, "user": {"login": WRITER}, "body": body}
+    pulls = {("taucetiproject/tauceti", 7): row}
+    with fake_api({}, {}), fake_forgejo({"taucetiproject/tauceti": 1}, pulls) as built:
+        fact = collect_assess.marker_fact(FORGEJO_PR, CODE)
+        assert fact["author"] == WRITER and [m["id"] for m in fact["markers"]] == ["PowerSeries.0.1"]
+        assert built == ["https://git.taucetiproject.org"]
+        assert collect_assess.marker_fact(FORGEJO_PR.replace("#7", "#8"), CODE) is None
+        # Another host, or the same name under another native ID, is never read.
+        assert collect_assess.marker_fact(FORGEJO_PR.replace("@1", "@2"), CODE) is None
+        assert collect_assess.marker_fact(
+            "forgejo:https://elsewhere.example/taucetiproject/tauceti@1#7", CODE) is None
+        assert built == ["https://git.taucetiproject.org"] * 2
+    with fake_api({}, {}), fake_forgejo({"taucetiproject/tauceti": 9}, pulls):
+        assert collect_assess.marker_fact(FORGEJO_PR, CODE) is None
+    from tauceti_tools.forge import ForgeError
+    broken = {("taucetiproject/tauceti", 7): ForgeError("Forgejo GET returned HTTP 502", status=502)}
+    with fake_api({}, {}), fake_forgejo({"taucetiproject/tauceti": 1}, broken):
+        try:
+            collect_assess.marker_fact(FORGEJO_PR, CODE)
+        except collect_assess.CollectError as exc:
+            assert "HTTP 502" in str(exc)
+        else:
+            raise AssertionError("a failed read must not read as an absent pull request")
 
 
 # ----- the workflows ----------------------------------------------------------------------------

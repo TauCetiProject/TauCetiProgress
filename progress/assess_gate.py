@@ -134,6 +134,23 @@ def check_roadmap_commits(added, roadmap_commits):
             _refuse(f"roadmap commit {sha[:7]} is not in the base branch's history")
 
 
+def marker_source_allowed(ref):
+    """A bare number is the content repository's; a qualified pull request must be in a repository
+    whose merges land on the same mainline (`provenance.commit_sources`)."""
+    pull = assessments.marker_pull(ref)
+    if isinstance(pull, int):
+        return True
+    from .provenance import PullSource, commit_sources
+
+    source = PullSource.parse(pull)
+    return (source.repository.key, source.native_id) in commit_sources()
+
+
+def pull_label(ref):
+    """`#N` for the content repository's pull request N, else the qualified pull request's page."""
+    return files.pr_reference(assessments.marker_pull(ref), "")
+
+
 def evidence_key(item):
     return f"{item['kind']}:{item['ref']}"
 
@@ -157,8 +174,8 @@ def check_evidence(added, evidence_facts, auditor):
     since several may together complete one.
 
     A credit's author is the `author` of its record, read from the claims repository at a commit on
-    a credit chain of the record's section. A marker's author is the author of
-    the content repository's pull request that carries it. An author that could not be read makes
+    a credit chain of the record's section. A marker's author is the author of the pull request
+    that carries it, on GitHub or on Forgejo, whose logins are GitHub's. An author that could not be read makes
     a record not independent; it is not a refusal by itself.
     """
     matched = []
@@ -167,13 +184,16 @@ def check_evidence(added, evidence_facts, auditor):
         for item in record["evidence"]:
             key = evidence_key(item)
             fact = (evidence_facts or {}).get(key)
+            if item["kind"] == "marker" and not marker_source_allowed(item["ref"]):
+                _refuse(f"evidence {key} names a pull request outside the content repository and the "
+                        "repositories that land on its mainline")
             if not fact:
                 _refuse(f"evidence {key} was not found")
             if item["kind"] == "marker":
                 section = record["section"]
                 found = section_markers(fact, section)
                 if not found:
-                    _refuse(f"pull request #{item['ref']} carries no target marker for "
+                    _refuse(f"pull request {pull_label(item['ref'])} carries no target marker for "
                             f"{section['focus']}/{section['id']}")
                 matched.append({"record": record["id"], "ref": item["ref"], "record_fp": record["fp"],
                                 "markers": [{k: m.get(k) for k in ("fp", "fp_rule", "partial")}
@@ -276,5 +296,5 @@ def main(argv=None):
     for m in result["markers"]:
         seen = ", ".join(f"fp {x['fp'] or 'unknown'}" + (" (partial)" if x["partial"] else "")
                          for x in m["markers"])
-        print(f"  record {m['record'][:12]} at fp {m['record_fp']}: #{m['ref']} marks the section at {seen}")
+        print(f"  record {m['record'][:12]} at fp {m['record_fp']}: {pull_label(m['ref'])} marks the section at {seen}")
     return 0

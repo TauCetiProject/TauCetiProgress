@@ -150,6 +150,11 @@ def test_field_shapes():
     raises(lambda: record(auditor="two words"), "auditor")
     raises(lambda: record(declarations=[{"name": "x", "in": "Elsewhere"}]), "declaration is in")
     record(evidence=[{"kind": "marker", "ref": "12345"}])
+    record(evidence=[{"kind": "marker", "ref": "forgejo:https://git.taucetiproject.org/taucetiproject/tauceti@1#7"}])
+    for ref in ("forgejo:https://git.taucetiproject.org/TauCetiProject/TauCeti@1#7",  # not canonical
+                "forgejo:https://git.taucetiproject.org/taucetiproject/tauceti#7",  # no native ID
+                "taucetiproject/tauceti#7", "#7", "forgejo:https://x/a/b@1#0"):
+        raises(lambda: record(evidence=[{"kind": "marker", "ref": ref}]), "marker evidence ref")
 
 
 def test_independent_is_stated_for_listed_evidence_and_null_without():

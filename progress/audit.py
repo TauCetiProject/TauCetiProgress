@@ -171,10 +171,29 @@ def read_material(data, key):
 
 
 def _marker_ref(ref):
-    text = str(ref).strip().removeprefix("#")
-    if not re.fullmatch(r"[1-9][0-9]{0,9}", text):
-        _fail(f"marker evidence names a pull request number, got {ref!r}")
+    """A marker ref as records keep it: a GitHub content-repository number (`#` allowed), or the
+    qualified key of a pull request in a repository that lands on the same mainline
+    (`provenance.commit_sources`, the Forgejo queue by default)."""
+    text = str(ref).strip()
+    if re.fullmatch(r"#?[1-9][0-9]{0,9}", text):
+        return text.removeprefix("#")
+    from .provenance import ProvenanceError, PullSource, commit_sources
+
+    try:
+        assessments.marker_pull(text)
+        source = PullSource.parse(text)
+        allowed = (source.repository.key, source.native_id) in commit_sources()
+    except (assessments.FormatError, ProvenanceError):
+        allowed = False
+    if not allowed:
+        _fail(f"marker evidence names a pull request number, or a qualified pull request of a repository "
+              f"that lands on the content repository's mainline, got {ref!r}")
     return text
+
+
+def pull_label(pull):
+    """How a pull request is named in messages and the prompt: `#N`, else its web page."""
+    return files.pr_reference(pull, "")
 
 
 def _credit_ref(ref):
@@ -185,10 +204,10 @@ def _credit_ref(ref):
 
 
 def parse_evidence_arg(text):
-    """`credit:<record id>` or `marker:<pull request number>`, from the command line."""
+    """`credit:<record id>` or `marker:<pull request>`, from the command line."""
     kind, sep, ref = str(text).partition(":")
     if not sep or kind not in assessments.EVIDENCE_KINDS:
-        _fail(f"evidence is credit:<record id> or marker:<number>, got {text!r}")
+        _fail(f"evidence is credit:<record id> or marker:<number or qualified pull request>, got {text!r}")
     return {"kind": kind, "ref": _credit_ref(ref) if kind == "credit" else _marker_ref(ref)}
 
 
@@ -253,14 +272,15 @@ def _credit_item(ref, record, material):
 def _marker_item(ref, detail, material):
     body = detail.get("body")
     if body is not None and not isinstance(body, str):
-        _fail(f"marker #{ref}: body must be text")
+        _fail(f"marker {pull_label(assessments.marker_pull(ref))}: body must be text")
     markers = None
     area = roadmap_of(material)[0]
     if body is not None:
         # Matched on section identity, as the gate does; the fingerprint only says which text.
         markers = [m for m in target_markers(body) if m["focus"] == area and m["id"] == material["key"]]
         if not markers:
-            _fail(f"pull request #{ref} carries no target marker for {area}/{material['key']}; an "
+            _fail(f"pull request {pull_label(assessments.marker_pull(ref))} carries no target marker for "
+                  f"{area}/{material['key']}; an "
                   "assessment can cite only a pull request marked for its section")
         for m in markers:
             fp = m["fp"]
@@ -270,9 +290,17 @@ def _marker_item(ref, detail, material):
     title = detail.get("title")
     return {"kind": "marker", "ref": ref,
             "author": author if isinstance(author, str) and author else None,
-            "pulls": [int(ref)], "declarations": [],
+            "pulls": [assessments.marker_pull(ref)], "declarations": [],
             "title": title if isinstance(title, str) else None,
             "body": body, "markers": markers}
+
+
+def _ref_order(item):
+    """Credits by id; markers by number, qualified pull requests after them by key."""
+    if item["kind"] == "credit":
+        return (0, 0, item["ref"])
+    pull = assessments.marker_pull(item["ref"])
+    return (0, pull, "") if isinstance(pull, int) else (1, 0, pull)
 
 
 def read_evidence(cli_refs, evidence_file, material, exactly=None):
@@ -311,7 +339,7 @@ def read_evidence(cli_refs, evidence_file, material, exactly=None):
             out.append(_credit_item(ref, detail["record"], material))
         else:
             out.append(_marker_item(ref, detail, material))
-    out.sort(key=lambda e: (e["kind"], e["ref"] if e["kind"] == "credit" else int(e["ref"])))
+    out.sort(key=lambda e: (e["kind"], _ref_order(e)))
     return out
 
 
@@ -769,7 +797,8 @@ def _evidence_section(plan, facts):
                 parts.append(f"This credit was recorded against an earlier text of this section ({shown}); "
                              "judge it against the text given here.")
         else:
-            parts.append(f"### Pull request #{item['ref']} (kind `marker`, ref `{item['ref']}`)")
+            label = pull_label(assessments.marker_pull(item["ref"]))
+            parts.append(f"### Pull request {label} (kind `marker`, ref `{item['ref']}`)")
             parts.append(f"Opened by: {item['author'] or 'unknown'}.")
             if item.get("markers"):
                 basis = {True: "written against this text", False: "written against another text",
@@ -779,19 +808,19 @@ def _evidence_section(plan, facts):
                 parts.append(f"Its target marker for this section: {flags}.")
         for pull in row["pulls"]:
             if pull["status"] == "not-landed":
-                parts.append(f"- Pull request #{pull['number']}: not landed on this revision's history.")
+                parts.append(f"- Pull request {pull_label(pull['number'])}: not landed on this revision's history.")
             elif pull["status"] == "no-declarations":
-                parts.append(f"- Pull request #{pull['number']}: landed, but no declaration that exists at "
+                parts.append(f"- Pull request {pull_label(pull['number'])}: landed, but no declaration that exists at "
                              "this revision is attributed to it.")
             else:
                 more = (f" ({pull['truncated_declarations']} more not listed)"
                         if pull["truncated_declarations"] else "")
-                parts.append(f"- Pull request #{pull['number']} added or revised: "
+                parts.append(f"- Pull request {pull_label(pull['number'])} added or revised: "
                              f"{', '.join(pull['declarations']) or 'nothing listed'}{more}.")
             gone = pull.get("absent_at_revision")
             if gone and gone["names"]:
                 more = f"\n({gone['truncated']} more not listed)" if gone["truncated"] else ""
-                parts.append(f"- Pull request #{pull['number']} declared these names, as written in its diff, "
+                parts.append(f"- Pull request {pull_label(pull['number'])} declared these names, as written in its diff, "
                              "which match no declaration at this revision: removed or renamed since. They "
                              "are context only and cannot be relied on:")
                 parts.append(fenced("REMOVED OR RENAMED SINCE", "\n".join(gone["names"]) + more))
@@ -986,7 +1015,7 @@ def check_answer(plan, facts, text):
     for name in names:
         if name in absent:
             _refuse(f"the answer relies on {name}, which pull request "
-                    f"{', '.join(f'#{n}' for n in absent[name])} declared but which is absent at this "
+                    f"{', '.join(pull_label(n) for n in absent[name])} declared but which is absent at this "
                     "revision; it is context, not a declaration to rely on")
         found = by_name.get(name)
         if not found:

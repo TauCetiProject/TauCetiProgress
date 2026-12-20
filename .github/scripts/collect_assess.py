@@ -12,8 +12,10 @@ Beyond the diff it answers four questions about the records the pull request add
 * is each roadmap commit they name in the base branch's history?
 * for each credit they cite: is it on a credit chain of the record's section (at any fingerprint) in
   the claims repository, and who wrote it?
-* for each target marker they cite: who opened the content repository's pull request, and which
-  target markers does its body carry?
+* for each target marker they cite: who opened the pull request, and which target markers does its
+  body carry? A marker is cited on the content repository's GitHub pull request, or on one in a
+  repository that lands on the same mainline (`provenance.commit_sources`, the Forgejo queue),
+  which is read anonymously from that forge; no other host is ever asked.
 
 Run as: collect_assess.py --repo O/R --pr N --out bundle.json [--claims-repo O/R]
 """
@@ -147,13 +149,41 @@ def target_markers(body):
     return found
 
 
-def marker_fact(number, repo=CODE_REPO):
-    """Who opened the content repository's pull request `number`, and the target markers its body
-    carries. Forgejo serves `user.login` and `body` in the same shape."""
-    pull = api_or_none(f"repos/{repo}/pulls/{number}")
+def marker_fact(ref, repo=CODE_REPO):
+    """Who opened the pull request `ref` names, and the target markers its body carries: a number of
+    the content repository on GitHub, or a qualified pull request (`assessments.marker_pull`) of a
+    commit source, read from its forge. A qualified ref outside the commit sources is never read."""
+    pull_ref = assessments.marker_pull(ref)
+    if isinstance(pull_ref, str):
+        pull = forgejo_pull(pull_ref)
+    else:
+        pull = api_or_none(f"repos/{repo}/pulls/{pull_ref}")
     if pull is None:
         return None
     return {"author": (pull.get("user") or {}).get("login"), "markers": target_markers(pull.get("body"))}
+
+
+def forgejo_pull(ref):
+    """The pull request a qualified ref names, read without a token, or None when its repository is
+    not a commit source, no longer has the native ID cited, or has no such pull request. Forgejo
+    serves `user.login` and `body` in GitHub's shape, and its logins are GitHub's: accounts are
+    activated only by signing in with GitHub."""
+    from tauceti_tools.forge import ForgeError, Forgejo
+
+    from progress.provenance import PullSource, commit_sources
+
+    source = PullSource.parse(ref)
+    if (source.repository.key, source.native_id) not in commit_sources():
+        return None
+    client = Forgejo(source.repository.forge)
+    try:
+        if client.repository(source.repository).get("id") != source.native_id:
+            return None
+        return client.pull(source.repository, source.number)
+    except ForgeError as exc:
+        if exc.status == 404:
+            return None
+        raise CollectError(f"reading {ref} failed: {exc}") from None
 
 
 def facts_for(added, base_repo, main_sha, claims_repo=CLAIMS_REPO, code_repo=CODE_REPO):
