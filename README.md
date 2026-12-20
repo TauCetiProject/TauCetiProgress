@@ -669,8 +669,10 @@ request anonymously from that forge, after checking that the repository still ha
 cited, and asks no other host. Forgejo accounts are activated only by signing in with GitHub, so a
 Forgejo author is compared with the auditor like a GitHub one (case-insensitively). That rests on
 the Forgejo login being the GitHub login: a Forgejo account renamed, or a login reused by another
-account, is not detected. With `--source` bound to that same repository, the audit finds the pull
-request by its number there, as the history read names it.
+account, is not detected. With `--source` bound to that same repository, or a history migration map
+that renumbers the pull request into the report repository, the audit finds it by the number the
+history read gives it. A pull request the map renumbers has landed only where a commit cites it
+itself: another commit of that number landed a different pull request, the report repository's own.
 
 ## Trust boundary
 

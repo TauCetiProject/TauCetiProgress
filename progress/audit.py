@@ -571,11 +571,12 @@ def _absent_at_revision(code_dir, merge, present):
     return names[:facts_mod.MAX_DECLS_PER_PR], max(0, len(names) - facts_mod.MAX_DECLS_PER_PR)
 
 
-def _pull_declarations(code_dir, number, revision, docs, history, source, present):
+def _pull_declarations(code_dir, number, revision, docs, history, source, present, cited=None):
     """`(row, declarations)` for one pull request: where it landed on R's first-parent chain, the
     declarations it added or revised that still exist at R, by `facts.collect`'s attribution, and
-    the names it declared that R no longer has."""
-    merge = window.find_merge_commit(code_dir, number, ref=revision, **history)
+    the names it declared that R no longer has. `cited`, for a qualified pull request, is its
+    citation, which the landing commit must carry (`window.find_merge_commit`)."""
+    merge = window.find_merge_commit(code_dir, number, ref=revision, citation=cited, **history)
     if merge is None:
         return {"number": number, "status": "not-landed", "merge_commit": None, "declarations": [],
                 "truncated_declarations": 0}, []
@@ -598,17 +599,19 @@ def _pull_declarations(code_dir, number, revision, docs, history, source, presen
 
 
 def _history_number(pull, history):
-    """How the history read names `pull` (`window.citation_number`, as `first_parent_prs` does): a
-    qualified pull request is a number of the report repository when it is that repository's or the
-    migration map sends it there, and otherwise stays its key."""
+    """`(number, citation)`: how the history read names `pull` (`window.citation_number`, as
+    `first_parent_prs` does), and the citation of a qualified pull request, else None. A qualified
+    pull request is a number of the report repository when it is that repository's or the migration
+    map sends it there, and otherwise stays its key."""
     if not isinstance(pull, str):
-        return pull
+        return pull, None
     from .provenance import PullSource
 
+    cited = PullSource.parse(pull)
     try:
-        return window.citation_number(PullSource.parse(pull), **history)
+        return window.citation_number(cited, **history), cited
     except window.GitError:
-        return pull
+        return pull, cited
 
 
 def absent_names(facts):
@@ -668,8 +671,9 @@ def collect(plan, code_dir, *, docs, statements, plan_sha256):
             if number not in pulls_seen:
                 if present is None:
                     present = name_suffixes(statements.declarations)
-                lookup = _history_number(number, history)
-                row, decls = _pull_declarations(code_dir, lookup, revision, docs, history, source, present)
+                lookup, cited = _history_number(number, history)
+                row, decls = _pull_declarations(code_dir, lookup, revision, docs, history, source, present,
+                                                cited)
                 pulls_seen[number] = ({**row, "number": number}, decls)
             row, decls = pulls_seen[number]
             pulls.append(row)

@@ -684,6 +684,25 @@ def test_a_forgejo_marker_is_found_through_the_history_migration():
         assert pull["number"] == FORGEJO_PR
 
 
+def test_a_forgejo_marker_mapped_onto_an_occupied_number_lands_only_through_its_own_citation():
+    """A migration map that renumbers the Forgejo pull request as `TauCeti#42` does not make the
+    report repository's own #42 its landing: with the Forgejo citation absent it has not landed."""
+    with tempfile.TemporaryDirectory() as tmp:
+        w = World(tmp, beta_subject="feat: beta (#42)")
+        mapping = pathlib.Path(tmp) / "map.json"
+        mapping.write_text(json.dumps({"schema": "tauceti-progress.migration/v1", "mappings": [
+            {"from": FORGEJO_PR, "to": "github:https://github.com/TauCetiProject/TauCeti#42"}]}))
+        evidence_file(w.evidence, marker_ref=FORGEJO_PR)
+        with patch.dict(os.environ, TAUCETI_PROGRESS_HISTORY_MAP=str(mapping)):
+            w.ready()
+        facts = w.load("facts")
+        [pull] = {r["ref"]: r for r in facts["evidence"]}[FORGEJO_PR]["pulls"]
+        assert pull["status"] == "not-landed" and pull["merge_commit"] is None, pull
+        assert pull["declarations"] == [] and pull["number"] == FORGEJO_PR
+        by = {d["name"]: d for d in facts["declarations"]}
+        assert "TauCeti.beta" not in by, by
+
+
 def test_a_marker_ref_must_name_a_repository_that_lands_on_the_mainline():
     for ref in ("forgejo:https://git.taucetiproject.org/taucetiproject/tauceti@2#7",
                 "forgejo:https://elsewhere.example/taucetiproject/tauceti@1#7",
