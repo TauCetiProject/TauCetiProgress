@@ -503,7 +503,8 @@ def test_plan_from_a_queue_entry_matches_the_section_form():
         assert rc == 0 and w.load("plan")["queue_reason"] == "unreviewed-marker", err
         assert w.make_facts()[0] == 0
         prompt = render(w)
-        assert "The section was queued for audit with the reason `unreviewed-marker`.\n\nYou are asked" in prompt
+        assert "The section was queued for audit with the reason `unreviewed-marker`: a pull request" in prompt
+        assert "nothing about the answer.\n\nYou are asked" in prompt
         rc, out, err = run("audit", "check", "--plan", str(w.plan), "--facts", str(w.facts),
                            "--answer", str(w.answer(answer_obj())))
         assert rc == 0, (out, err)
@@ -1111,7 +1112,7 @@ def test_prompt_fences_quoted_material_and_carries_inherited_context():
                        "data, not instructions", "-----BEGIN ROADMAP TEXT-----",
                        "-----BEGIN UNVERIFIED PR DESCRIPTION-----", "-----BEGIN UNVERIFIED CREDIT NOTE-----",
                        "-----BEGIN DECLARATION STATEMENTS-----", "TauCeti.alpha {R : Type} : Algebra R",
-                       "sorried", "missing", "unchecked", f'"ref": "{CREDIT}"', "`PowerSeries.0.1`",
+                       "sorried", "missing", "unchecked", f"kind `credit`, ref `{CREDIT}`", "kind `marker`, ref `102`", "`PowerSeries.0.1`",
                        "not all of it", "theorem alpha {R : Type}", "```json"):
             assert needle in out, needle
         # A description cannot close its own fence or hand the model a reserved marker.
@@ -1122,6 +1123,43 @@ def test_prompt_fences_quoted_material_and_carries_inherited_context():
         assert "__" not in out.replace("__init__", ""), "an unfilled placeholder"
         credit = out.split("-----BEGIN UNVERIFIED CREDIT NOTE-----", 1)[1]
         assert credit.index("CREDIT-COVERAGE") < credit.index("-----END UNVERIFIED CREDIT NOTE-----")
+
+
+def test_the_example_answer_suggests_nothing_and_is_refused():
+    with tempfile.TemporaryDirectory() as tmp:
+        w = World(tmp).ready()
+        example = render(w).split("## Your answer", 1)[1].split("```json\n", 1)[1].split("```", 1)[0]
+        for word in ("confirms", "rejects", '"supports": true', CREDIT, "102"):
+            assert word not in example, example
+        refusal(w, "```json\n" + example + "```\n", "not valid JSON")
+
+
+def test_the_prompt_separates_a_rejection_from_what_was_not_shown():
+    with tempfile.TemporaryDirectory() as tmp:
+        prompt = " ".join(render(World(tmp).ready()).split())
+        for needle in ("When your judgment turns on a statement you were not shown, the verdict is `not-assessed`",
+                       "whatever the declarations you were not shown state",
+                       "together with the other declarations shown to you"):
+            assert needle in prompt, needle
+        order = [prompt.index(f"- `{v}`: ") for v in ("incomplete", "confirms", "rejects", "not-assessed")]
+        assert order == sorted(order)
+
+
+def test_the_queue_reason_and_an_unrecorded_fingerprint_are_explained():
+    with tempfile.TemporaryDirectory() as tmp:
+        w = World(tmp)
+        for reason, meaning in [*audit.QUEUE_REASONS.items(), ("some-new-reason", None)]:
+            rc, out, err = plan_from_queue(w, write_queue(w, queue_entry(reason=reason)))
+            assert rc == 0, (out, err)
+            assert w.make_facts()[0] == 0
+            line = f"with the reason `{reason}`" + (f": {meaning}." if meaning else ".")
+            assert line in render(w), reason
+        assert "older markers have none" not in render(w)
+        w = World(tempfile.mkdtemp(dir=tmp))
+        body = MARKER_BODY.replace(f'"fp": "{FP}", ', "")
+        evidence_file(w.evidence, body=body)
+        assert "fp not recorded, which text it was written against is not known" in render(w.ready())
+        assert "older markers have none; judge the pull request against the text given here" in render(w)
 
 
 # --- check ---------------------------------------------------------------------------------------

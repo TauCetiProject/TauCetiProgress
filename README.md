@@ -563,9 +563,10 @@ of a `tauceti-audit-evidence/v1` file:
 ```
 
 The file may also hold `"context": [{"kind": "marker", "ref": "98"}, ...]`: landed pull requests with a
-target marker for the section, partial ones included, that are not under review. `facts` reads their
-declarations as context (below). `facts` finds most of them by itself, in the commits that landed them;
-the plan keeps the ones listed here as `context`, without those that are also evidence.
+target marker for the section, partial ones included, that are not under review. `facts` shows their
+declarations as context (below). It finds such pull requests by itself when the commit that landed
+them carries the marker, so the list matters for those whose commit does not. The plan keeps it as
+`context`, without the pull requests that are also evidence.
 
 A credit needs its record, the JSON of its commit on a credit chain of the section, and must be a
 credit of the section audited, at any fingerprint, which is what the gate accepts. A credit recorded
@@ -591,7 +592,8 @@ more than 20 pieces (one record's limit) or when its `fp` and `fp_rule` are not 
 rebuilt. `--evidence` cannot be added to an entry's evidence. Since credits need their records,
 `--queue` takes `--evidence-file` as well, which must then list exactly the entry's evidence, no
 piece missing and none added. The entry's `reason` is kept in the plan as `queue_reason` and shown
-in the prompt as one line saying why the section was queued; `check` and `apply` do not read it.
+in the prompt as one line saying why the section was queued and what the reason means; `check` and
+`apply` do not read it.
 An entry may name a credit recorded at an earlier fingerprint of the section (a `spec-changed` or
 `conflicting-assessments` entry, say); it is planned as above, with its `recorded_fp`.
 
@@ -609,7 +611,8 @@ range from its merge commit's parent to R): the declarations that exist at R and
 it wrote, wholly (added) or in part (revised), at most 40 per pull request: those whose docstring
 opens with a bold title first, then the other documented ones, then the rest, instances last in
 each. The names of the ones left out are kept as `cut_declarations`, and the prompt lists up to 200
-such names. A pull request not on that history is listed as not landed; one to which no declaration is attributed is listed as such.
+such names. A pull request not on that history is listed as not landed; one to which no declaration
+is attributed is listed as such.
 A landed pull request also gets `absent_at_revision`, `{"names": [...], "truncated": N}`, when its
 merge commit added declaration headers whose names match no declaration at R: the names as written
 on those lines (private declarations skipped, `_root_.` dropped), at most 40, with the rest
@@ -657,7 +660,9 @@ context pull request costs a few seconds of history reading.
 **`prompt`** prints the section's text and inherited context, the evidence, the declarations
 with their statements, and the context declarations under a heading that says they are not evidence,
 and asks, for each piece of evidence, whether it supports completion of the
-whole section, and whether the section is complete at R. The roadmap text, pull request
+whole section, and whether the section is complete at R. A piece supports completion when its own
+declarations establish something the section requires and, with the other evidence's and the
+context's, everything it requires. The roadmap text, pull request
 descriptions, credit notes and statements are fenced and declared data, with fence lines and
 reserved markers inside them defused, as in the report context. Each pull request's
 `absent_at_revision` names are fenced as `REMOVED OR RENAMED SINCE`: context on what the evidence
@@ -671,10 +676,15 @@ exactly once, as `{"kind", "ref", "supports"}` with `supports` true, false or nu
 (the record's rules: at most 1,200 characters, no heading or HTML comment). `confirms` needs one
 piece of evidence that supports completion, names at least one declaration, none that is `sorried`,
 and at least one of the evidence's own that is `present`, a TauCeti declaration whose statement the
-prompt showed; an answer resting on context or `unchecked` Mathlib declarations alone is refused, and the prompt asks for
+prompt showed; an answer resting on context or `unchecked` Mathlib declarations alone is refused, and
+the prompt asks for
 `not-assessed` with a reason saying the mathematics appears to be in Mathlib: unchecked statements
 establish no missing requirement, which `incomplete` is reserved for.
 `rejects` and `incomplete` give every piece `false`; `not-assessed` gives every piece `null`.
+The verdicts part on what the auditor was shown: `incomplete` is for a section what was shown
+establishes to be incomplete, `rejects` for evidence what was shown is enough to judge insufficient
+whatever the rest of the library states, and `not-assessed` for a judgment that turns on a statement
+that was cut or not shown. `check` cannot tell these apart; the prompt states the rule.
 
 **`apply`** checks the answer again, appends the record to `ASSESSMENTS.md` in the area's
 directory (`TauCetiRoadmap/<Area>`, or `Completed/<Area>` for an archived roadmap, also for a

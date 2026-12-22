@@ -364,6 +364,21 @@ def read_context_refs(evidence_file):
 
 
 QUEUE_SCHEMA = "tauceti-audit-queue/v1"
+# What each of `tauceti_tools.section_state.REASONS` means to an auditor; another reason is shown bare.
+QUEUE_REASONS = {
+    "malformed-chain": "a credit record of the section cannot be read, so its other evidence is judged",
+    "conflicting-assessments": "earlier assessments of the same evidence disagree",
+    "unconfirmed-credit": "a credit says the section is covered, and nobody has checked it",
+    "expired-credit": "a credit says the section is covered, and it lapsed before anybody checked it",
+    "unreviewed-marker": ("a pull request written for the section landed, and no reviewer is recorded as having "
+                          "compared it with the whole section"),
+    "unknown-basis-marker": ("a pull request written for the section landed, and its marker does not record which "
+                             "text of the section it was written against"),
+    "new-material": "the evidence includes material that landed after an assessment found the section incomplete",
+    "spec-changed": "the evidence was judged against an earlier text of the section",
+    "declaration-changed": "a declaration an earlier assessment relied on was changed or removed",
+    "confirmed-credit": "a reviewer confirmed a credit, and no assessment has checked it yet",
+}
 _QUEUE_KEYS = {"key", "fp", "fp_rule", "reason", "evidence"}
 _REASON_RE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 
@@ -960,10 +975,13 @@ def _evidence_section(plan, facts):
             parts.append(f"Opened by: {item['author'] or 'unknown'}.")
             if item.get("markers"):
                 basis = {True: "written against this text", False: "written against another text",
-                         None: "its text not recorded"}
+                         None: "which text it was written against is not known"}
                 flags = "; ".join(f"fp {m.get('fp') or 'not recorded'}, {basis[m.get('same_text')]}"
                                   + (", partial" if m["partial"] else "") for m in item["markers"])
                 parts.append(f"Its target marker for this section: {flags}.")
+                if any(m.get("same_text") is None for m in item["markers"]):
+                    parts.append("A marker's fp is the fingerprint of the section text its author worked from, and "
+                                 "older markers have none; judge the pull request against the text given here.")
         for pull in row["pulls"]:
             if pull["status"] == "not-landed":
                 parts.append(f"- Pull request {pull_label(pull['number'])}: not landed on this revision's history.")
@@ -1090,14 +1108,18 @@ def _cuts(facts):
                      "\"statement cut\" in its heading.")
     if not lines:
         return ""
-    out = "## What was cut\n\nThe material below is incomplete:\n\n" + "\n".join(lines) + "\n"
+    return ("## What was cut\n\nThe material below is incomplete:\n\n" + "\n".join(lines) + "\n"
+            + ("\nThe declarations not listed are named after the context.\n" if _cut_names(facts) else ""))
+
+
+def _cut_names_section(facts):
     names = _cut_names(facts)
-    if names:
-        more = f"\n… and {len(names) - MAX_CUT_NAMES} more" if len(names) > MAX_CUT_NAMES else ""
-        out += ("\nThe declarations not listed, by name. Their statements are not given, and an answer cannot "
-                "name them:\n\n"
-                + fenced("NAMES OF DECLARATIONS NOT SHOWN", "\n".join(names[:MAX_CUT_NAMES]) + more) + "\n")
-    return out
+    if not names:
+        return ""
+    more = f"\n… and {len(names) - MAX_CUT_NAMES} more" if len(names) > MAX_CUT_NAMES else ""
+    return ("\n## Declarations not shown, by name\n\nThe caps left these out. Their statements are not given, "
+            "and an answer cannot name them:\n\n"
+            + fenced("NAMES OF DECLARATIONS NOT SHOWN", "\n".join(names[:MAX_CUT_NAMES]) + more) + "\n")
 
 
 def render_prompt(plan, facts, template):
@@ -1120,11 +1142,12 @@ def render_prompt(plan, facts, template):
                  "These pinned statements are part of the section's obligation, not all of it.")
         pins = ("\nThe statements the section pins in `Suggested.lean`:\n\n"
                 + fenced("ROADMAP TEXT", sigs) + f"\n\n{scope}\n")
-    template_lines = ",\n".join(
-        f'    {{"kind": "{e["kind"]}", "ref": "{e["ref"]}", "supports": true}}' for e in plan["evidence"])
+    pieces = "\n".join(f"  - kind `{e['kind']}`, ref `{e['ref']}`" for e in plan["evidence"])
     queued = plan.get("queue_reason")
     values = {
-        "__QUEUED__": (f"The section was queued for audit with the reason `{sanitize(queued)}`.\n\n"
+        "__QUEUED__": (f"The section was queued for audit with the reason `{sanitize(queued)}`"
+                       + (f": {QUEUE_REASONS[queued]}" if queued in QUEUE_REASONS else "")
+                       + ". The reason says why someone should look, and nothing about the answer.\n\n"
                        if queued else ""),
         "__AREA__": plan["section"]["focus"],
         "__KEY__": plan["key"],
@@ -1143,7 +1166,8 @@ def render_prompt(plan, facts, template):
         "__DECLARATIONS__": (fenced("DECLARATION STATEMENTS", _declaration_lines(facts["declarations"]))
                              if facts["declarations"] else "No declaration was found for the evidence."),
         "__SECTION_CONTEXT__": _context_section(facts),
-        "__EVIDENCE_TEMPLATE__": template_lines,
+        "__CUT_NAMES__": _cut_names_section(facts),
+        "__EVIDENCE_LIST__": pieces or "  - none is under review, so `evidence` is an empty list",
     }
     pattern = re.compile("|".join(re.escape(k) for k in sorted(values, key=len, reverse=True)))
     return pattern.sub(lambda m: values[m.group(0)], template)
@@ -1224,12 +1248,14 @@ def check_answer(plan, facts, text):
         if True not in values:
             _refuse("a confirms verdict needs at least one piece of evidence with supports true")
         if None in values:
-            _refuse("a confirms verdict judges every piece of evidence true or false, not null")
+            _refuse("a confirms verdict judges every piece of evidence true or false, not null; answer "
+                    "not-assessed when a piece cannot be judged")
     elif verdict in ("rejects", "incomplete"):
         if verdict == "rejects" and not seen:
             _refuse("a rejects verdict needs evidence to reject, and none is under review")
         if values - {False}:
-            _refuse(f"a {verdict} verdict gives every piece of evidence supports false")
+            _refuse(f"a {verdict} verdict gives every piece of evidence supports false; answer not-assessed "
+                    "when a piece cannot be judged")
     elif values - {None}:
         _refuse("a not-assessed verdict gives every piece of evidence supports null")
 
