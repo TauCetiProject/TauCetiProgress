@@ -24,7 +24,7 @@ import re
 
 from tauceti_tools import survey_facts
 
-from . import assessments, files, window
+from . import assessments, audit_context, files, window
 from . import docs as docs_mod
 from . import facts as facts_mod
 from . import statements as statements_mod
@@ -41,6 +41,15 @@ MAX_DECLARATIONS = assessments.MAX_DECLARATIONS
 MAX_STATEMENT_CHARS = 2000
 MAX_BODY_CHARS = 4000
 MAX_NOTE_CHARS = 4000
+# Names of declarations left out for a cap, listed in the prompt without their statements.
+MAX_CUT_NAMES = 200
+# Context, shown beside the evidence: declarations, the pull requests they are read from (at most
+# `MAX_MENTIONED_PULLS` of them only mentioned by a description), and the section's names looked up.
+MAX_CONTEXT = 60
+MAX_CONTEXT_PULLS = 20
+MAX_MENTIONED_PULLS = 8
+MAX_MENTIONS_READ = 40
+MAX_CONTEXT_NAMES = 80
 
 ANSWER_KEYS = {"verdict", "evidence", "declarations", "reason"}
 JUDGMENT_KEYS = {"kind", "ref", "supports"}
@@ -343,7 +352,33 @@ def read_evidence(cli_refs, evidence_file, material, exactly=None):
     return out
 
 
+def read_context_refs(evidence_file):
+    """The optional `context` list of a `tauceti-audit-evidence/v1` file: refs of landed pull requests
+    with a target marker for the section that are not under review."""
+    data = load_json(evidence_file, "evidence file") if evidence_file is not None else {}
+    listed = data.get("context", []) if isinstance(data, dict) else []
+    if not isinstance(listed, list) or not all(
+            isinstance(e, dict) and set(e) == {"kind", "ref"} and e["kind"] == "marker" for e in listed):
+        _fail("the evidence file's context must be a list of {kind, ref} with kind marker")
+    return list(dict.fromkeys(_marker_ref(e["ref"]) for e in listed))
+
+
 QUEUE_SCHEMA = "tauceti-audit-queue/v1"
+# What each of `tauceti_tools.section_state.REASONS` means to an auditor; another reason is shown bare.
+QUEUE_REASONS = {
+    "malformed-chain": "a credit record of the section cannot be read, so its other evidence is judged",
+    "conflicting-assessments": "earlier assessments of the same evidence disagree",
+    "unconfirmed-credit": "a credit says the section is covered, and nobody has checked it",
+    "expired-credit": "a credit says the section is covered, and it lapsed before anybody checked it",
+    "unreviewed-marker": ("a pull request written for the section landed, and no reviewer is recorded as having "
+                          "compared it with the whole section"),
+    "unknown-basis-marker": ("a pull request written for the section landed, and its marker does not record which "
+                             "text of the section it was written against"),
+    "new-material": "the evidence includes material that landed after an assessment found the section incomplete",
+    "spec-changed": "the evidence was judged against an earlier text of the section",
+    "declaration-changed": "a declaration an earlier assessment relied on was changed or removed",
+    "confirmed-credit": "a reviewer confirmed a credit, and no assessment has checked it yet",
+}
 _QUEUE_KEYS = {"key", "fp", "fp_rule", "reason", "evidence"}
 _REASON_RE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 
@@ -423,10 +458,11 @@ def mathlib_at(code_dir, revision):
 
 
 def build_plan(*, key, material, evidence, code_dir, ref=window.CODE_REF, docs=None, statements=None,
-               source=None, material_sha256=None, queue_reason=None):
+               source=None, material_sha256=None, queue_reason=None, context=()):
     """The audit plan for `key`. `docs` and `statements` are the live readers (discovered when not
     given); R is the commit both describe, which must be in `code_dir` and reachable from `ref`.
-    `queue_reason` is the reason an audit queue entry gave for the section, kept for the prompt."""
+    `queue_reason` is the reason an audit queue entry gave for the section, kept for the prompt;
+    `context` the marker refs of `read_context_refs`."""
     material = read_material(material, key)
     docs = docs if docs is not None else docs_mod.discover()
     statements = statements if statements is not None else statements_mod.discover()
@@ -475,6 +511,9 @@ def build_plan(*, key, material, evidence, code_dir, ref=window.CODE_REF, docs=N
         plan["source"] = source
     if queue_reason is not None:
         plan["queue_reason"] = queue_reason
+    reviewed = {e["ref"] for e in evidence if e["kind"] == "marker"}
+    if refs := [r for r in context if r not in reviewed]:
+        plan["context"] = refs
     return plan
 
 
@@ -571,16 +610,25 @@ def _absent_at_revision(code_dir, merge, present):
     return names[:facts_mod.MAX_DECLS_PER_PR], max(0, len(names) - facts_mod.MAX_DECLS_PER_PR)
 
 
-def _pull_declarations(code_dir, number, revision, docs, history, source, present, cited=None):
+def prominence(declaration):
+    """Sort key putting the results a pull request is about before its supporting lemmas, read from
+    what the documentation gives: a docstring opening with a bold title, then any docstring, then none
+    (`simp` and projection lemmas, mostly), and within each the instances last."""
+    doc = declaration["doc"]
+    return (0 if doc.startswith("**") else 1 if doc else 2, declaration["kind"] == "instance", declaration["name"])
+
+
+def _pull_declarations(code_dir, number, revision, docs, history, source, present, cited, cap, wanted=()):
     """`(row, declarations)` for one pull request: where it landed on R's first-parent chain, the
     declarations it added or revised that still exist at R, by `facts.collect`'s attribution, and
     the names it declared that R no longer has. `cited`, for a qualified pull request, is its
-    citation, which the landing commit must carry (`window.find_merge_commit`)."""
+    citation, which the landing commit must carry (`window.find_merge_commit`). `present` None skips
+    the names R no longer has. At most `cap` declarations, those in `wanted` first."""
     merge = window.find_merge_commit(code_dir, number, ref=revision, citation=cited, **history)
     if merge is None:
         return {"number": number, "status": "not-landed", "merge_commit": None, "declarations": [],
                 "truncated_declarations": 0}, []
-    absent, more = _absent_at_revision(code_dir, merge, present)
+    absent, more = _absent_at_revision(code_dir, merge, present) if present is not None else ([], 0)
     gone = {"absent_at_revision": {"names": absent, "truncated": more}} if absent else {}
     parent = window.first_parent_before(code_dir, merge)
     kwargs = {"source_record": source} if source is not None else {}
@@ -589,13 +637,13 @@ def _pull_declarations(code_dir, number, revision, docs, history, source, presen
     except facts_mod.FactsError:
         return {"number": number, "status": "no-declarations", "merge_commit": merge, "declarations": [],
                 "truncated_declarations": 0, **gone}, []
-    row = next((p for p in got["prs"] if p["number"] == number), None) or {"declarations": [],
-                                                                          "truncated_declarations": 0}
-    keep = set(row["declarations"])
-    decls = [d for d in got["declarations"] if d["name"] in keep]
+    # `collect` lists every declaration it attributes; only its per-pull rows are capped, by name.
+    decls = sorted(got["declarations"], key=lambda d: (d["name"] not in wanted, *prominence(d)))
+    shown = decls[:cap]
+    cut = decls[len(shown):]
     return {"number": number, "status": "expanded", "merge_commit": merge,
-            "declarations": sorted(keep), "truncated_declarations": row["truncated_declarations"],
-            **gone}, decls
+            "declarations": [d["name"] for d in shown], "truncated_declarations": len(cut),
+            **({"cut_declarations": [d["name"] for d in cut]} if cut else {}), **gone}, shown
 
 
 def _history_number(pull, history):
@@ -623,6 +671,87 @@ def absent_names(facts):
                 if pull["number"] not in out.setdefault(name, []):
                     out[name].append(pull["number"])
     return out
+
+
+def _text_references(plan, docs, statements):
+    """The names and source files the section's own text cites, looked up at R."""
+    text = plan["material"]["text"]
+    names, cited = audit_context.text_names(text), audit_context.text_files(text)
+    # A dotted name can be a module's.
+    modules = {n: n.replace(".", "/") + ".lean" for n in names}
+    cited = list(dict.fromkeys(cited + [f for f in modules.values() if f in docs.modules]))
+    names = [n for n in names if modules[n] not in docs.modules]
+    files_there = [f for f in cited if f in docs.modules]
+    matches = audit_context.match_names(names[:MAX_CONTEXT_NAMES], statements.declarations, files_there)
+    return {"names": [{"name": n, "count": len(m), "matches": m if len(m) <= audit_context.MAX_MATCHES else []}
+                      for n, m in matches.items()],
+            "more_names": max(0, len(names) - MAX_CONTEXT_NAMES),
+            "files": files_there, "files_absent": [f for f in cited if f not in docs.modules]}
+
+
+def _context_pulls(plan, code_dir, history, names, expanded):
+    """The landed pull requests to read context from, as `(pull, why)`: those the plan lists and those
+    whose landing commit carries a target marker for the section (`marker`), then those an evidence
+    pull request's description mentions (`mentioned`). `expanded` holds the landing commits read for
+    the evidence. Returns `(kept, cut, not_landed)`: the caps' cut, and mentions that landed nowhere on
+    R's history, which may not be pull requests at all."""
+    revision, area = plan["revision"], plan["area"]
+    numbers = dict(window.first_parent_prs(code_dir, revision, **history))
+    marked = [numbers[sha] for sha, message in audit_context.marker_commits(code_dir, revision, area)
+              if numbers.get(sha) is not None
+              and any(audit_context.marks_section(m, area, plan["key"], names) for m in target_markers(message))]
+    marked += [assessments.marker_pull(ref) for ref in plan.get("context") or ()]
+    mentioned = [pull for item in plan["evidence"] if item["kind"] == "marker" and item.get("body")
+                 for pull in audit_context.mentioned_pulls(item["body"], assessments.marker_pull(item["ref"]))]
+    seen, found, not_landed = set(expanded), {"marker": [], "mentioned": []}, []
+    for why, pulls in (("marker", marked), ("mentioned", mentioned[:MAX_MENTIONS_READ])):
+        for pull in dict.fromkeys(pulls):
+            lookup, cited = _history_number(pull, history)
+            merge = window.find_merge_commit(code_dir, lookup, ref=revision, citation=cited, **history)
+            if merge is None:
+                not_landed += [pull] if why == "mentioned" else []
+            elif merge not in seen:
+                seen.add(merge)
+                found[why].append((pull, why))
+    mentions = found["mentioned"][:MAX_MENTIONED_PULLS]
+    kept = found["marker"][:MAX_CONTEXT_PULLS - len(mentions)] + mentions
+    return kept, [p for p in found["marker"] + found["mentioned"] if p not in kept], not_landed
+
+
+def _context_candidates(plan, code_dir, docs, history, source, refs, expanded):
+    """The declarations that may be shown as context, best first and each once, as facts rows without
+    their statements, and the pull requests read. First those the section's text names; then those of
+    the context pull requests, one from each in turn so that every one shows its main results; then
+    those of the source files the text cites, likewise."""
+    ranked = [((0, 0, n), full, "section text")
+              for n, row in enumerate(refs["names"]) for full in row["matches"]]
+    kept, cut, not_landed = _context_pulls(plan, code_dir, history, [r["name"] for r in refs["names"]], expanded)
+    rows = []
+    for n, (pull, why) in enumerate(kept):
+        lookup, cited = _history_number(pull, history)
+        row, decls = _pull_declarations(code_dir, lookup, plan["revision"], docs, history, source, None, cited, None)
+        rows.append({"number": pull, "why": why, "status": row["status"], "count": len(decls)})
+        ranked += [((1, i, n), d["name"], f"pr:{pull}") for i, d in enumerate(decls)]
+    for n, path in enumerate(refs["files"]):
+        documented = docs.declarations(facts_mod.module_page_for_file(path))
+        decls = sorted(({**d, "name": name} for name, d in documented.items()), key=prominence)
+        ranked += [((2, i, n), d["name"], f"file:{path}") for i, d in enumerate(decls)]
+    out = {}
+    for _, name, via in sorted(ranked):
+        row = out.setdefault(name, {"name": name, "in": "TauCeti", "evidence": [], "via": []})
+        if via not in row["via"]:
+            row["via"].append(via)
+    return list(out.values()), {"pulls": rows, "cut_pulls": [p for p, _ in cut], "not_landed": not_landed}
+
+
+def _documented(row, info, docs):
+    """`row` with its statement at R and the first sentence of its docstring."""
+    row.update(_statement_view(info), status="present")
+    path = info["module"].replace(".", "/") + ".lean"
+    known = docs.declarations(facts_mod.module_page_for_file(path)).get(row["name"]) if path in docs.modules else None
+    if known:
+        row["doc"] = facts_mod.first_sentence(known["doc"])
+    return row
 
 
 @window.history_round
@@ -657,6 +786,8 @@ def collect(plan, code_dir, *, docs, statements, plan_sha256):
         for field, value in (extra or {}).items():
             row.setdefault(field, value)
 
+    refs = _text_references(plan, docs, statements)
+    wanted = {full for row in refs["names"] for full in row["matches"]}
     rows = []
     pulls_seen = {}
     for item in plan["evidence"]:
@@ -673,11 +804,11 @@ def collect(plan, code_dir, *, docs, statements, plan_sha256):
                     present = name_suffixes(statements.declarations)
                 lookup, cited = _history_number(number, history)
                 row, decls = _pull_declarations(code_dir, lookup, revision, docs, history, source, present,
-                                                cited)
+                                                cited, facts_mod.MAX_DECLS_PER_PR, wanted)
                 pulls_seen[number] = ({**row, "number": number}, decls)
             row, decls = pulls_seen[number]
             pulls.append(row)
-            for d in sorted(decls, key=lambda d: (0 if d["doc"] else 1, d["name"])):
+            for d in decls:
                 pr_rows.append((d, key, number))
         rows.append({"kind": item["kind"], "ref": item["ref"], "pulls": pulls,
                      "named": [dict(d) for d in item.get("declarations") or []]})
@@ -698,9 +829,25 @@ def collect(plan, code_dir, *, docs, statements, plan_sha256):
                 row["status"] = "present"
                 row.update(_statement_view(info))
         declarations.append(row)
-    # Named declarations come first, so a cut never drops what a credit claims.
-    cut = declarations[MAX_DECLARATIONS:]
-    declarations = declarations[:MAX_DECLARATIONS]
+    expanded = {r["merge_commit"] for r, _ in pulls_seen.values() if r["merge_commit"]}
+    candidates, pulls_read = _context_candidates(plan, code_dir, docs, history, source, refs, expanded)
+    # Evidence and context share one record's limit. Context gets up to MAX_CONTEXT of it, but never
+    # the place of a declaration a credit names; those come first among the evidence's.
+    listed = {name for _, name in order[:MAX_DECLARATIONS]}
+    reserve = min(MAX_CONTEXT, MAX_DECLARATIONS // 2, sum(1 for c in candidates if c["name"] not in listed))
+    named = sum(1 for d in declarations if "named" in d["via"])
+    room = min(MAX_DECLARATIONS, max(MAX_DECLARATIONS - reserve, named))
+    cut, declarations = declarations[room:], declarations[:room]
+    listed = {d["name"] for d in declarations}
+    context, context_cut = [], []
+    for row in candidates:
+        if row["name"] in listed:
+            continue
+        info = statements.get(row["name"])
+        if info is None or len(context) >= min(MAX_CONTEXT, MAX_DECLARATIONS - len(declarations)):
+            context_cut.append(row["name"])
+        else:
+            context.append(_documented(row, info, docs))
     counts = {
         "evidence": len(rows),
         "pulls": len(pulls_seen),
@@ -712,12 +859,15 @@ def collect(plan, code_dir, *, docs, statements, plan_sha256):
         "unchecked": sum(1 for d in declarations if d["status"] == "unchecked"),
         "sorried": sum(1 for d in declarations if d.get("sorried")),
         "cut_declarations": len(cut),
+        "context": len(context),
+        "cut_context": len(context_cut),
         "truncated_pull_declarations": sum(r["truncated_declarations"] for r, _ in pulls_seen.values()),
-        "cut_statements": sum(1 for d in declarations if d.get("statement_cut")),
+        "cut_statements": sum(1 for d in declarations + context if d.get("statement_cut")),
     }
     return {"schema": FACTS_SCHEMA, "plan_sha256": plan_sha256, "key": plan["key"],
             "revision": revision, "evidence": rows, "declarations": declarations,
-            "cut": [{"name": d["name"], "in": d["in"]} for d in cut], "counts": counts}
+            "cut": [{"name": d["name"], "in": d["in"]} for d in cut],
+            "context": {**refs, **pulls_read, "declarations": context, "cut": context_cut}, "counts": counts}
 
 
 def read_facts(data, plan_sha256):
@@ -725,13 +875,16 @@ def read_facts(data, plan_sha256):
         _fail(f"the facts file is not {FACTS_SCHEMA}")
     if data.get("plan_sha256") != plan_sha256:
         _fail("the facts file was made from another plan; run audit facts again")
+    if "context" not in data:
+        _fail("the facts file has no context (an earlier version made it); run audit facts again")
     return data
 
 
 # --- prompt -----------------------------------------------------------------------------------
 
 _FENCES = ("ROADMAP TEXT", "UNVERIFIED PR DESCRIPTION", "UNVERIFIED CREDIT NOTE", "DECLARATION STATEMENTS",
-           "REMOVED OR RENAMED SINCE")
+           "REMOVED OR RENAMED SINCE", "NAMES OF DECLARATIONS NOT SHOWN",
+           "NAMES IN THE SECTION TEXT")
 
 
 def _fence_strings():
@@ -776,9 +929,9 @@ def _statement_text(d):
     return f"{head} : {d['type']}"
 
 
-def _declaration_lines(facts):
+def _declaration_lines(declarations):
     lines = []
-    for d in facts["declarations"]:
+    for d in declarations:
         flags = [d["status"]]
         if d.get("sorried"):
             flags.append("sorried")
@@ -786,7 +939,8 @@ def _declaration_lines(facts):
             flags.append(f"statement cut: {d['statement_cut']} characters omitted"
                          + (f", {d['binders_omitted']} whole binders among them" if d.get("binders_omitted") else ""))
         origin = ", ".join(d["via"])
-        lines.append(f"### {d['name']} ({d['in']}; {'; '.join(flags)}; from {', '.join(d['evidence'])} via {origin})")
+        source = f"from {', '.join(d['evidence'])} via" if d["evidence"] else "context, not evidence; from"
+        lines.append(f"### {d['name']} ({d['in']}; {'; '.join(flags)}; {source} {origin})")
         if d["status"] == "present":
             lines.append(f"{d['kind']} in {d['module']}")
             lines.append(_statement_text(d))
@@ -821,10 +975,13 @@ def _evidence_section(plan, facts):
             parts.append(f"Opened by: {item['author'] or 'unknown'}.")
             if item.get("markers"):
                 basis = {True: "written against this text", False: "written against another text",
-                         None: "its text not recorded"}
+                         None: "which text it was written against is not known"}
                 flags = "; ".join(f"fp {m.get('fp') or 'not recorded'}, {basis[m.get('same_text')]}"
                                   + (", partial" if m["partial"] else "") for m in item["markers"])
                 parts.append(f"Its target marker for this section: {flags}.")
+                if any(m.get("same_text") is None for m in item["markers"]):
+                    parts.append("A marker's fp is the fingerprint of the section text its author worked from, and "
+                                 "older markers have none; judge the pull request against the text given here.")
         for pull in row["pulls"]:
             if pull["status"] == "not-landed":
                 parts.append(f"- Pull request {pull_label(pull['number'])}: not landed on this revision's history.")
@@ -863,12 +1020,76 @@ def _evidence_section(plan, facts):
     return "\n".join(parts).strip() or "No evidence is under review: judge the section alone."
 
 
+def _pull_labels(pulls, cap=20):
+    more = f" and {len(pulls) - cap} more" if len(pulls) > cap else ""
+    return ", ".join(pull_label(p) for p in pulls[:cap]) + more
+
+
+def _name_lines(context, shown):
+    lines = []
+    for row in context["names"]:
+        if row["matches"]:
+            found = "; ".join(f"{m} ({'shown' if m in shown else 'present, its statement not shown'})"
+                              for m in row["matches"])
+        elif row["count"]:
+            found = f"the last part of {row['count']} declarations' names, so none is chosen"
+        else:
+            found = "no TauCeti declaration of this name"
+        lines.append(f"{row['name']}: {found}")
+    if context["more_names"]:
+        lines.append(f"… and {context['more_names']} more names not looked up")
+    return "\n".join(lines)
+
+
+def _context_section(facts):
+    context = facts["context"]
+    parts = []
+    if context["names"]:
+        shown = {d["name"] for d in facts["declarations"] + context["declarations"]}
+        parts += ["The names the section's own text uses in code font, looked up among the library's declarations at "
+                  "this revision. A name matches a declaration of that full name, or one it is the last part of, "
+                  "which can be a different declaration. A name with no match may be Mathlib's, one the roadmap "
+                  "only proposes, or one renamed since: that the name is absent does not say the mathematics is.",
+                  fenced("NAMES IN THE SECTION TEXT", _name_lines(context, shown))]
+    why = {"marker": "it carries a target marker for this section, or for a target its text names",
+           "mentioned": "mentioned by number in a description above; only the number was used"}
+    lines = []
+    for pull in context["pulls"]:
+        held = (f"{pull['count']} declaration(s) at this revision" if pull["count"]
+                else "no declaration at this revision is attributed to it")
+        lines.append(f"- Pull request {pull_label(pull['number'])} ({why[pull['why']]}): {held}.")
+    if context["cut_pulls"]:
+        lines.append(f"- Landed as well, but not read: {_pull_labels(context['cut_pulls'])}.")
+    if context["not_landed"]:
+        lines.append("- Mentioned in a description above, but no pull request of that number landed: "
+                     f"{_pull_labels(context['not_landed'])}.")
+    lines += [f"- Source file `{path}`, cited by the section's text." for path in context["files"]]
+    lines += [f"- Source file `{path}`, cited by the section's text: no such file at this revision."
+              for path in context["files_absent"]]
+    if lines:
+        parts.append("Also read, beside those names:\n\n" + "\n".join(lines))
+    if context["declarations"]:
+        parts.append(fenced("DECLARATION STATEMENTS", _declaration_lines(context["declarations"])))
+    return "\n\n".join(parts) or "No other declaration was found that the section rests on."
+
+
+def _cut_names(facts):
+    """The names of the declarations the caps left out, in the order they were cut, each once."""
+    names = dict.fromkeys(d["name"] for d in facts["cut"])
+    for row in facts["evidence"]:
+        for pull in row["pulls"]:
+            names.update(dict.fromkeys(pull.get("cut_declarations") or ()))
+    names.update(dict.fromkeys(facts["context"]["cut"]))
+    shown = {d["name"] for d in facts["declarations"] + facts["context"]["declarations"]}
+    return [n for n in names if n not in shown]
+
+
 def _cuts(facts):
     counts = facts["counts"]
     lines = []
     if counts["cut_declarations"]:
-        lines.append(f"- {counts['cut_declarations']} declaration(s) beyond the first {MAX_DECLARATIONS} "
-                     "are not listed.")
+        lines.append(f"- {counts['cut_declarations']} declaration(s) beyond the first "
+                     f"{len(facts['declarations'])} are not listed.")
     if counts["truncated_pull_declarations"]:
         lines.append(f"- {counts['truncated_pull_declarations']} declaration(s) attributed to pull requests "
                      f"beyond {facts_mod.MAX_DECLS_PER_PR} per pull request are not listed.")
@@ -877,6 +1098,9 @@ def _cuts(facts):
     if absent_cut:
         lines.append(f"- {absent_cut} name(s) removed or renamed since, beyond {facts_mod.MAX_DECLS_PER_PR} "
                      "per pull request, are not listed.")
+    if counts["cut_context"]:
+        lines.append(f"- {counts['cut_context']} context declaration(s) beyond the first "
+                     f"{len(facts['context']['declarations'])} are not listed.")
     if counts["cut_statements"]:
         lines.append(f"- {counts['cut_statements']} declaration(s) have their statement cut to "
                      f"{MAX_STATEMENT_CHARS} characters of binders and type: binders past the budget are "
@@ -884,7 +1108,18 @@ def _cuts(facts):
                      "\"statement cut\" in its heading.")
     if not lines:
         return ""
-    return "## What was cut\n\nThe material below is incomplete:\n\n" + "\n".join(lines) + "\n"
+    return ("## What was cut\n\nThe material below is incomplete:\n\n" + "\n".join(lines) + "\n"
+            + ("\nThe declarations not listed are named after the context.\n" if _cut_names(facts) else ""))
+
+
+def _cut_names_section(facts):
+    names = _cut_names(facts)
+    if not names:
+        return ""
+    more = f"\n… and {len(names) - MAX_CUT_NAMES} more" if len(names) > MAX_CUT_NAMES else ""
+    return ("\n## Declarations not shown, by name\n\nThe caps left these out. Their statements are not given, "
+            "and an answer cannot name them:\n\n"
+            + fenced("NAMES OF DECLARATIONS NOT SHOWN", "\n".join(names[:MAX_CUT_NAMES]) + more) + "\n")
 
 
 def render_prompt(plan, facts, template):
@@ -907,11 +1142,12 @@ def render_prompt(plan, facts, template):
                  "These pinned statements are part of the section's obligation, not all of it.")
         pins = ("\nThe statements the section pins in `Suggested.lean`:\n\n"
                 + fenced("ROADMAP TEXT", sigs) + f"\n\n{scope}\n")
-    template_lines = ",\n".join(
-        f'    {{"kind": "{e["kind"]}", "ref": "{e["ref"]}", "supports": true}}' for e in plan["evidence"])
+    pieces = "\n".join(f"  - kind `{e['kind']}`, ref `{e['ref']}`" for e in plan["evidence"])
     queued = plan.get("queue_reason")
     values = {
-        "__QUEUED__": (f"The section was queued for audit with the reason `{sanitize(queued)}`.\n\n"
+        "__QUEUED__": (f"The section was queued for audit with the reason `{sanitize(queued)}`"
+                       + (f": {QUEUE_REASONS[queued]}" if queued in QUEUE_REASONS else "")
+                       + ". The reason says why someone should look, and nothing about the answer.\n\n"
                        if queued else ""),
         "__AREA__": plan["section"]["focus"],
         "__KEY__": plan["key"],
@@ -927,9 +1163,11 @@ def render_prompt(plan, facts, template):
         "__NEEDS__": needs,
         "__PINS__": pins,
         "__EVIDENCE__": _evidence_section(plan, facts),
-        "__DECLARATIONS__": (fenced("DECLARATION STATEMENTS", _declaration_lines(facts))
+        "__DECLARATIONS__": (fenced("DECLARATION STATEMENTS", _declaration_lines(facts["declarations"]))
                              if facts["declarations"] else "No declaration was found for the evidence."),
-        "__EVIDENCE_TEMPLATE__": template_lines,
+        "__SECTION_CONTEXT__": _context_section(facts),
+        "__CUT_NAMES__": _cut_names_section(facts),
+        "__EVIDENCE_LIST__": pieces or "  - none is under review, so `evidence` is an empty list",
     }
     pattern = re.compile("|".join(re.escape(k) for k in sorted(values, key=len, reverse=True)))
     return pattern.sub(lambda m: values[m.group(0)], template)
@@ -1010,12 +1248,14 @@ def check_answer(plan, facts, text):
         if True not in values:
             _refuse("a confirms verdict needs at least one piece of evidence with supports true")
         if None in values:
-            _refuse("a confirms verdict judges every piece of evidence true or false, not null")
+            _refuse("a confirms verdict judges every piece of evidence true or false, not null; answer "
+                    "not-assessed when a piece cannot be judged")
     elif verdict in ("rejects", "incomplete"):
         if verdict == "rejects" and not seen:
             _refuse("a rejects verdict needs evidence to reject, and none is under review")
         if values - {False}:
-            _refuse(f"a {verdict} verdict gives every piece of evidence supports false")
+            _refuse(f"a {verdict} verdict gives every piece of evidence supports false; answer not-assessed "
+                    "when a piece cannot be judged")
     elif values - {None}:
         _refuse("a not-assessed verdict gives every piece of evidence supports null")
 
@@ -1027,7 +1267,7 @@ def check_answer(plan, facts, text):
     if len(names) > MAX_DECLARATIONS:
         _refuse(f"the answer names {len(names)} declarations; at most {MAX_DECLARATIONS}")
     by_name = {}
-    for d in facts["declarations"]:
+    for d in facts["declarations"] + facts["context"]["declarations"]:
         by_name.setdefault(d["name"], []).append(d)
     absent = absent_names(facts)
     relied = []
@@ -1051,9 +1291,9 @@ def check_answer(plan, facts, text):
         sorried = [d["name"] for d in relied if d.get("sorried")]
         if sorried:
             _refuse(f"a confirms verdict relies on sorried declaration(s): {', '.join(sorried)}")
-        if not any(d["status"] == "present" for d in relied):
-            _refuse("a confirms verdict relies on at least one TauCeti declaration whose statement is given; "
-                    "Mathlib declarations alone cannot confirm (answer not-assessed)")
+        if not any(d["status"] == "present" and d["evidence"] for d in relied):
+            _refuse("a confirms verdict relies on at least one TauCeti declaration of the evidence whose statement "
+                    "is given; context and Mathlib declarations alone cannot confirm (answer not-assessed)")
     try:
         assessments.check_reason(answer["reason"])
     except files.FormatError as exc:

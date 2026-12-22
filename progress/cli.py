@@ -298,7 +298,8 @@ def cmd_audit_plan(args):
         result = audit.build_plan(key=key, material=material, evidence=evidence,
                                   code_dir=args.code_dir, ref=args.ref, source=source, docs=docs,
                                   statements=statements, material_sha256=audit.file_sha256(args.material),
-                                  queue_reason=queue_reason)
+                                  queue_reason=queue_reason,
+                                  context=audit.read_context_refs(args.evidence_file))
     except DocsGenerationChanged as exc:
         return _generation_changed("audit plan", exc)
     # Hash-named siblings, as `plan --out` keeps: the files the plan pins outlive the live site.
