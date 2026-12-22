@@ -562,6 +562,11 @@ of a `tauceti-audit-evidence/v1` file:
 ]}
 ```
 
+The file may also hold `"context": [{"kind": "marker", "ref": "98"}, ...]`: landed pull requests with a
+target marker for the section, partial ones included, that are not under review. `facts` reads their
+declarations as context (below). `facts` finds most of them by itself, in the commits that landed them;
+the plan keeps the ones listed here as `context`, without those that are also evidence.
+
 A credit needs its record, the JSON of its commit on a credit chain of the section, and must be a
 credit of the section audited, at any fingerprint, which is what the gate accepts. A credit recorded
 at another fingerprint than the material's `fp_shown` (an earlier text of the section, such as a
@@ -626,8 +631,32 @@ characters omitted, the prompt flags each cut declaration in its heading, and `s
 stays that of the whole statement. The cost is one first-parent walk of R, and one
 `facts.collect` and one `git diff` per pull request.
 
-**`prompt`** prints the section's text and inherited context, the evidence, and the declarations
-with their statements, and asks, for each piece of evidence, whether it supports completion of the
+**Context.** The evidence is often the last of several pull requests, so `facts` also collects, under
+`context`, the declarations the section rests on beside the evidence's own:
+
+- the names the section's own text uses in code font, looked up in the statements file by full name
+  or as a dotted tail (`names`; one that is the tail of more than 3 names chooses none, unless some of
+  them are in a source file the text cites);
+- the declarations of the other landed pull requests of the section (`pulls`): those whose landing
+  commit carries a target marker for it, full or partial, or one whose id is the slug of a target the
+  text names (`qcoh-fpqc-descent` for `qcoh_fpqc_descent`, the form older markers use); those the plan
+  lists as `context`; and up to 8 that an evidence pull request's description mentions, by `#N` or
+  address in the content repository or a commit source;
+- the declarations of the source files the text cites (`files`).
+
+A description is untrusted, and only the numbers of the pull requests it mentions are read from it:
+one counts when it landed on R's history, and what is shown is what the documentation attributes to
+it. At most 60 context declarations are shown, in that order, the pull requests taking turns so that
+each shows its main results, from at most 20 pull requests; with the evidence's they stay within the
+200 one record can name, evidence giving way before context does but never a declaration a credit
+names. What was cut is kept by name in `context.cut` and `context.cut_pulls`. A context declaration
+has an empty `evidence` list; an answer may name it, and the record then holds it with its
+`statement_sha256` like any other, so that a later change to it makes the section due again. Each
+context pull request costs a few seconds of history reading.
+
+**`prompt`** prints the section's text and inherited context, the evidence, the declarations
+with their statements, and the context declarations under a heading that says they are not evidence,
+and asks, for each piece of evidence, whether it supports completion of the
 whole section, and whether the section is complete at R. The roadmap text, pull request
 descriptions, credit notes and statements are fenced and declared data, with fence lines and
 reserved markers inside them defused, as in the report context. Each pull request's
@@ -637,11 +666,12 @@ once held, which the auditor is told it cannot rely on.
 **`check`** holds the answer to its format: exactly one fenced `json` block holding `verdict`
 (`confirms`, `rejects`, `incomplete` or `not-assessed`), `evidence` (each piece under review judged
 exactly once, as `{"kind", "ref", "supports"}` with `supports` true, false or null), `declarations`
-(names the facts list, do not mark missing and do not list under `absent_at_revision`) and `reason`
+(names the facts list, as evidence or context, do not mark missing and do not list under
+`absent_at_revision`) and `reason`
 (the record's rules: at most 1,200 characters, no heading or HTML comment). `confirms` needs one
 piece of evidence that supports completion, names at least one declaration, none that is `sorried`,
-and at least one that is `present`, a TauCeti declaration whose statement the prompt showed; an
-answer resting on `unchecked` Mathlib declarations alone is refused, and the prompt asks for
+and at least one of the evidence's own that is `present`, a TauCeti declaration whose statement the
+prompt showed; an answer resting on context or `unchecked` Mathlib declarations alone is refused, and the prompt asks for
 `not-assessed` with a reason saying the mathematics appears to be in Mathlib: unchecked statements
 establish no missing requirement, which `incomplete` is reserved for.
 `rejects` and `incomplete` give every piece `false`; `not-assessed` gives every piece `null`.

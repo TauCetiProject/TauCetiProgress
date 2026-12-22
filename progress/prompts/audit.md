@@ -52,6 +52,13 @@ __EVIDENCE__
 
 __DECLARATIONS__
 
+## Context: other declarations the section may rest on
+
+These are **not evidence** and you do not judge them. They exist at `__REVISION_SHORT__` and are shown
+because a section is often finished over several pull requests and the evidence names only some of them.
+
+__SECTION_CONTEXT__
+
 ## Your answer
 
 Answer with exactly one fenced block, opened with ```` ```json ```` and closed with ```` ``` ````,
