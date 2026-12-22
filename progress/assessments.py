@@ -56,6 +56,29 @@ _SHA_RE = re.compile(r"\A[0-9a-f]{40}\Z")
 _HEX64_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 _CREDIT_REF_RE = re.compile(r"\A(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 _PULL_REF_RE = re.compile(r"\A[1-9][0-9]{0,9}\Z")
+
+
+def marker_pull(ref):
+    """The pull request a marker evidence ref names: an int, a pull request of the GitHub content
+    repository, for a bare number; otherwise the ref itself, which must be the canonical
+    `provenance.PullSource.key` of a pull request with its repository's native ID
+    (`forgejo:https://<origin>/<owner>/<repo>@<id>#<n>`, lower case), the form Progress's facts
+    already give a pull request landed through another forge."""
+    if isinstance(ref, str) and _PULL_REF_RE.fullmatch(ref):
+        return int(ref)
+    if type(ref) is int and 0 < ref < 10**10:
+        return ref
+    from .provenance import ProvenanceError, PullSource
+
+    try:
+        source = PullSource.parse(ref)
+    except ProvenanceError:
+        source = None
+    # Forgejo only: the gate's collector reads another GitHub repository with no reader of its own.
+    if source is None or source.native_id is None or source.key != ref or not ref.startswith("forgejo:"):
+        _fail("marker evidence ref must be a pull request number, or a qualified pull request "
+              f"`forgejo:https://<origin>/<owner>/<repo>@<id>#<n>` in canonical form, got {ref!r}")
+    return ref
 _ACCOUNT_RE = re.compile(r"\A[^\s<>`]{1,200}\Z")
 _NAME_RE = re.compile(r"\A[^\s`<>]{1,300}\Z")
 _AT_RE = re.compile(r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\Z")
@@ -176,8 +199,13 @@ def check_record(record, reason, area=None):
         _closed(item, EVIDENCE_KEYS, set(), "an evidence item")
         if item["kind"] not in EVIDENCE_KINDS:
             _fail(f"evidence kind must be one of {', '.join(EVIDENCE_KINDS)}, got {item['kind']!r}")
-        pattern = _CREDIT_REF_RE if item["kind"] == "credit" else _PULL_REF_RE
-        _text(item["ref"], pattern, f"{item['kind']} evidence ref")
+        if item["kind"] == "credit":
+            _text(item["ref"], _CREDIT_REF_RE, "credit evidence ref")
+        else:
+            # Stored refs are strings, as section_state and the Worker read them.
+            if not isinstance(item["ref"], str):
+                _fail(f"marker evidence ref must be a string, got {item['ref']!r}")
+            marker_pull(item["ref"])
         if (item["kind"], item["ref"]) in seen:
             _fail(f"evidence {item['kind']} {item['ref']} is listed twice")
         seen.add((item["kind"], item["ref"]))

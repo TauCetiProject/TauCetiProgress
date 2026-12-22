@@ -22,7 +22,7 @@ from tauceti_tools.forge import GITHUB, RepositoryRef
 
 from . import git_history
 from .provenance import (MigrationMap, ProvenanceError, commit_sources, configured_migration, resolve_source,
-                         subject_number)
+                         same_source, subject_number)
 
 _HISTORY_ROUND = ContextVar("progress_history_round", default=None)
 _HISTORY_CHAIN = ContextVar("progress_history_chain", default=None)
@@ -311,6 +311,28 @@ def _sources(rows, legacy_repository, migration=None, *, include_uncited=False, 
     return out
 
 
+def citation_number(citation, *, repository=None, repository_id=None, migration=None, **_history):
+    """How `first_parent_prs` names the pull request `citation` cites, with the same defaults: its
+    report-repository number, directly or through the migration map, else the qualified key of a
+    commit source. Raises GitError for a citation it would refuse."""
+    if repository is None:
+        from .gh import CODE_REPO
+        try:
+            repository = RepositoryRef(GITHUB, CODE_REPO)
+        except ValueError:
+            raise GitError("configured report repository is invalid") from None
+    migration = migration if migration is not None else current_migration()
+    try:
+        try:
+            return migration.number(citation, repository, repository_id)
+        except ProvenanceError:
+            if (citation.repository.key, citation.native_id) not in commit_sources():
+                raise
+            return citation.key
+    except ProvenanceError as error:
+        raise GitError(str(error)) from None
+
+
 def first_parent_prs(repo_dir, revision, *, repository=None, legacy_repository=None, legacy_through=None,
                      migration=None, include_uncited=False, repository_id=None):
     """Current-source numbers only after origin checking or an explicit import map.
@@ -481,15 +503,48 @@ def earliest_merged(repo_dir, pr_numbers, ref=CODE_REF, *, repository=None, lega
 
 
 def find_merge_commit(repo_dir, pr_number, ref=CODE_REF, *, repository=None, legacy_repository=None,
-                      legacy_through=None, migration=None, repository_id=None):
+                      legacy_through=None, migration=None, repository_id=None, citation=None):
     """The mainline commit that merged `pr_number`, or None.
 
     Used only for bootstrap, where an area's earliest labelled PR must be located in history.
     Qualified provenance and historical subjects use the same attribution as window and facts reads.
+
+    With `citation`, `pr_number` is how `citation_number` names that pull request. A report
+    repository pull request is its number, so every commit of the number landed it. A citation the
+    migration map renumbers has landed only where a commit cites it itself (or a commit override
+    names it): a history without it can still hold the report repository's own pull request of that
+    number, and that is a different pull request. `first_parent_prs` refuses two distinct citations
+    of one number in a history, so the newest commit of the number is the one to check.
     """
     for sha, number in first_parent_prs(repo_dir, ref, repository=repository,
                                        legacy_repository=legacy_repository, legacy_through=legacy_through, migration=migration,
                                        repository_id=repository_id):
         if number == pr_number:
+            if citation is not None and not _landed(repo_dir, ref, sha, number, citation, repository,
+                                                    legacy_repository, legacy_through, migration, repository_id):
+                return None
             return sha
     return None
+
+
+def _landed(repo_dir, revision, sha, number, citation, repository, legacy_repository, legacy_through, migration,
+            repository_id):
+    """Whether the first-parent commit `sha` of `revision`, which `first_parent_prs` (whose defaults
+    this repeats) numbers `number` as it numbers `citation`, landed the pull request `citation`."""
+    if isinstance(number, str):
+        return True  # a commit source's key, which only its own citation is given
+    if repository is None:
+        from .gh import CODE_REPO
+        repository = RepositoryRef(GITHUB, CODE_REPO)  # valid: first_parent_prs has just used it
+    migration = migration if migration is not None else current_migration()
+    if same_source(citation, repository, repository_id) \
+            and migration.number(citation, repository, repository_id) == citation.number:
+        return True
+    if legacy_repository is None and repository.forge == GITHUB:
+        legacy_repository = repository
+    for row_sha, cited in first_parent_sources(repo_dir, revision, repository=repository,
+                                               legacy_repository=legacy_repository,
+                                               legacy_through=legacy_through, migration=migration):
+        if row_sha == sha:
+            return cited == citation
+    return False

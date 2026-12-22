@@ -406,7 +406,7 @@ The reason, at most 1,200 characters of plain text.
 | `revision` | R, the content repository commit judged against |
 | `mathlib` | the Mathlib commit R pins in its `lake-manifest.json` |
 | `verdict` | `confirms` or `rejects` (the evidence listed), `incomplete` (the section is incomplete at R), `not-assessed` |
-| `evidence` | what was judged: `{"kind": "credit", "ref": <credit record id>}` or `{"kind": "marker", "ref": "<pull request number>"}`; at least one for `confirms` and `rejects` |
+| `evidence` | what was judged: `{"kind": "credit", "ref": <credit record id>}` or `{"kind": "marker", "ref": "<pull request>"}`, where a pull request is a number of the content repository on GitHub or the qualified key of one landed through another forge (below); at least one for `confirms` and `rejects` |
 | `independent` | `true` when the author of every piece of evidence listed was read and none is the auditor (compared case-insensitively), `false` when any is the auditor or could not be read, `null` when `evidence` is empty |
 | `declarations` | the declarations reviewed, `{"name", "in": "TauCeti" or "Mathlib", "statement_sha256"?}` |
 | `auditor` | the account that made the assessment |
@@ -438,11 +438,11 @@ base branch plus one to twenty records, and the whole file must parse. Every add
 - names evidence that exists and belongs to its section: a credit must be on a credit chain of the
   record's section (`refs/tauceti-credits/v1/<focus>/<id>/<fp_rule>/<fp>`, any `<fp_rule>/<fp>`)
   and be a credit of that section by `focus` and `id`; a marker's pull request must exist in the
-  content repository and its body must carry a `tauceti-target:v1` marker whose `focus` and `id`
-  are the record's `section`;
+  content repository or in a repository that lands on its mainline (below), and its body must
+  carry a `tauceti-target:v1` marker whose `focus` and `id` are the record's `section`;
 - states `independent` truly. A credit's author is the `author` of its record, read from the
   claims repository at that commit on the credit chain; a marker's author is the author of the
-  content repository's pull request. The gate computes the value from those authors and refuses
+  pull request, on either forge. The gate computes the value from those authors and refuses
   a record that states anything else, in either direction.
 
 An auditor may judge evidence it wrote, and an evidence author that cannot be read is not a
@@ -552,7 +552,7 @@ With `--out PATH` the file is hard-linked (or copied) to PATH. It exits 0; 76 wi
 `audit statements: documentation-generation-changed: ...` that `plan` prints when the site is
 mid-deploy; and 1 with one `audit statements: ...` line on any other failure.
 
-Evidence is `credit:<record id>` or `marker:<pull request number>` on the command line, or entries
+Evidence is `credit:<record id>` or `marker:<pull request>` on the command line, or entries
 of a `tauceti-audit-evidence/v1` file:
 
 ```json
@@ -658,8 +658,21 @@ recorded and never required. A declaration in TauCeti is recorded with its `stat
 can come from either forge. Pull requests are attributed from the content checkout's history, the
 same way as for reports: `--source` takes a `tauceti-progress.source/v1` binding, which makes the
 attribution read a Forgejo content repository's citations, as a plan made from a bound
-`NativeSource` does. The gate's collector and workflows read GitHub's API only, so an assessment
-of Forgejo-sourced evidence cannot be published through them yet.
+`NativeSource` does.
+
+A marker on a pull request landed through the Forgejo queue is cited by its canonical qualified key,
+the form the report facts already give such a pull request:
+`forgejo:https://git.taucetiproject.org/taucetiproject/tauceti@1#7` (lower case, with the
+repository's native ID). Only repositories in `TAUCETI_PROGRESS_COMMIT_SOURCES` (by default that
+Forgejo repository) can be cited; the gate refuses any other, and its collector reads such a pull
+request anonymously from that forge, after checking that the repository still has the native ID
+cited, and asks no other host. Forgejo accounts are activated only by signing in with GitHub, so a
+Forgejo author is compared with the auditor like a GitHub one (case-insensitively). That rests on
+the Forgejo login being the GitHub login: a Forgejo account renamed, or a login reused by another
+account, is not detected. With `--source` bound to that same repository, or a history migration map
+that renumbers the pull request into the report repository, the audit finds it by the number the
+history read gives it. A pull request the map renumbers has landed only where a commit cites it
+itself: another commit of that number landed a different pull request, the report repository's own.
 
 ## Trust boundary
 

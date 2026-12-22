@@ -83,12 +83,12 @@ def commit(tmp, subject, files):
     return git(tmp, "rev-parse", "HEAD")
 
 
-def content_repo(tmp):
+def content_repo(tmp, beta_subject="feat: beta (#102)", alpha_subject="feat: alpha (#101)"):
     """Root with a Mathlib pin, #101 adding `alpha`, #102 adding a sorried `beta`."""
     git(tmp, "init", "-q", "-b", "main")
     commit(tmp, "init", {"README.md": "x", "lake-manifest.json": MANIFEST})
-    commit(tmp, "feat: alpha (#101)", {"TauCeti/A.lean": ALPHA})
-    return commit(tmp, "feat: beta (#102)", {"TauCeti/A.lean": ALPHA_BETA})
+    commit(tmp, alpha_subject, {"TauCeti/A.lean": ALPHA})
+    return commit(tmp, beta_subject, {"TauCeti/A.lean": ALPHA_BETA})
 
 
 def roadmap_repo(tmp, archived=False):
@@ -193,9 +193,9 @@ MARKER_BODY = marker_body(AREA, KEY, FP)
 NESTED_MATERIAL = ROOT / "tests" / "fixtures" / "audit-material" / "OperatorIdeals.A1.json"
 
 
-def evidence_file(path, credit=None, marker=None, body=MARKER_BODY):
+def evidence_file(path, credit=None, marker=None, body=MARKER_BODY, marker_ref="102"):
     items = [{"kind": "credit", "ref": CREDIT, "record": credit or credit_record()},
-             {"kind": "marker", "ref": "102", "author": marker or AUDITOR, "title": "beta",
+             {"kind": "marker", "ref": marker_ref, "author": marker or AUDITOR, "title": "beta",
               "body": body}]
     pathlib.Path(path).write_text(json.dumps({"schema": audit.EVIDENCE_SCHEMA, "evidence": items}))
     return path
@@ -211,14 +211,15 @@ def run(*argv):
 class World:
     """A content checkout, a roadmap checkout, the two documentation files and the input files."""
 
-    def __init__(self, tmp, statements_raw=None, facts_source=None, archived=False, nested=False):
+    def __init__(self, tmp, statements_raw=None, facts_source=None, archived=False, nested=False,
+                 beta_subject="feat: beta (#102)", alpha_subject="feat: alpha (#101)"):
         self.tmp = pathlib.Path(tmp)
         self.area, self.key, self.fp = AREA, KEY, FP
         self.code = str(self.tmp / "content")
         self.roadmap = str(self.tmp / "roadmap")
         os.makedirs(self.code)
         os.makedirs(self.roadmap)
-        self.R = content_repo(self.code)
+        self.R = content_repo(self.code, beta_subject, alpha_subject)
         self.roadmap_commit = roadmap_repo(self.roadmap, archived)
         produced_material = None
         if nested:
@@ -614,6 +615,107 @@ def test_facts_expand_pulls_and_named_declarations():
         rows = {r["ref"]: r for r in facts["evidence"]}
         assert rows["102"]["pulls"][0]["status"] == "expanded"
         assert rows["102"]["pulls"][0]["declarations"] == ["TauCeti.beta"]
+
+
+FORGEJO_PR = "forgejo:https://git.taucetiproject.org/taucetiproject/tauceti@1#7"
+
+
+def test_a_marker_on_a_forgejo_queue_pull_request_is_expanded_like_a_github_one():
+    """A pull request the Forgejo queue landed is cited by its qualified key and located by the
+    commit's `Source-PR` citation."""
+    subject = "feat: beta\n\nSource-PR: forgejo:https://git.taucetiproject.org/TauCetiProject/TauCeti@1#7"
+    with tempfile.TemporaryDirectory() as tmp:
+        w = World(tmp, beta_subject=subject)
+        evidence_file(w.evidence, marker_ref=FORGEJO_PR)
+        w.ready()
+        plan = w.load("plan")
+        marker = next(e for e in plan["evidence"] if e["kind"] == "marker")
+        assert marker["ref"] == FORGEJO_PR and marker["pulls"] == [FORGEJO_PR]
+        # Its Forgejo login is kept, and compared with the auditor's like a GitHub one.
+        assert marker["author"] == AUDITOR
+        assert [e["kind"] for e in plan["evidence"]] == ["credit", "marker"]
+        facts = w.load("facts")
+        [pull] = {r["ref"]: r for r in facts["evidence"]}[FORGEJO_PR]["pulls"]
+        assert pull["status"] == "expanded" and pull["declarations"] == ["TauCeti.beta"], pull
+        by = {d["name"]: d for d in facts["declarations"]}
+        assert by["TauCeti.beta"]["evidence"] == [f"marker:{FORGEJO_PR}"]
+        template = (ROOT / "progress" / "prompts" / "audit.md").read_text(encoding="utf-8")
+        prompt = audit.render_prompt(plan, facts, template)
+        assert "Pull request https://git.taucetiproject.org/taucetiproject/tauceti/pulls/7 added" in prompt
+
+
+def test_a_forgejo_marker_is_found_through_a_source_binding_of_its_own_repository():
+    """Bound to the Forgejo repository itself, the history names its pull requests by number."""
+    subject = "feat: beta\n\nSource-PR: forgejo:https://git.taucetiproject.org/TauCetiProject/TauCeti@1#7"
+    with tempfile.TemporaryDirectory() as tmp:
+        # Only the Forgejo citation: a native binding reads GitHub subjects only through a migration.
+        w = World(tmp, beta_subject=subject, alpha_subject="feat: alpha")
+        forge = {"kind": "forgejo", "url": "https://git.taucetiproject.org"}
+        binding = pathlib.Path(tmp) / "source.json"
+        binding.write_text(json.dumps({
+            "schema": "tauceti-progress.source/v1",
+            "content": {"forge": forge, "name": "TauCetiProject/TauCeti", "id": 1},
+            "roadmap": {"forge": forge, "name": "TauCetiProject/TauCetiRoadmap", "id": 2},
+            "legacy_content": None, "legacy_through": None}))
+        evidence_file(w.evidence, marker_ref=FORGEJO_PR)
+        rc, out, err = w.make_plan("--source", str(binding))
+        assert rc == 0, (out, err)
+        w.make_facts()
+        facts = w.load("facts")
+        [pull] = {r["ref"]: r for r in facts["evidence"]}[FORGEJO_PR]["pulls"]
+        assert pull["status"] == "expanded" and pull["declarations"] == ["TauCeti.beta"], pull
+        assert pull["number"] == FORGEJO_PR
+
+
+def test_a_forgejo_marker_is_found_through_the_history_migration():
+    """A migration map that renumbers the Forgejo pull request into the report repository is how the
+    history read names it; the audit looks it up by that number and keeps the qualified ref."""
+    subject = "feat: beta\n\nSource-PR: forgejo:https://git.taucetiproject.org/TauCetiProject/TauCeti@1#7"
+    with tempfile.TemporaryDirectory() as tmp:
+        w = World(tmp, beta_subject=subject)
+        mapping = pathlib.Path(tmp) / "map.json"
+        mapping.write_text(json.dumps({"schema": "tauceti-progress.migration/v1", "mappings": [
+            {"from": FORGEJO_PR, "to": "github:https://github.com/TauCetiProject/TauCeti#42"}]}))
+        evidence_file(w.evidence, marker_ref=FORGEJO_PR)
+        with patch.dict(os.environ, TAUCETI_PROGRESS_HISTORY_MAP=str(mapping)):
+            w.ready()
+        [pull] = {r["ref"]: r for r in w.load("facts")["evidence"]}[FORGEJO_PR]["pulls"]
+        assert pull["status"] == "expanded" and pull["declarations"] == ["TauCeti.beta"], pull
+        assert pull["number"] == FORGEJO_PR
+
+
+def test_a_forgejo_marker_mapped_onto_an_occupied_number_lands_only_through_its_own_citation():
+    """A migration map that renumbers the Forgejo pull request as `TauCeti#42` does not make the
+    report repository's own #42 its landing: with the Forgejo citation absent it has not landed."""
+    with tempfile.TemporaryDirectory() as tmp:
+        w = World(tmp, beta_subject="feat: beta (#42)")
+        mapping = pathlib.Path(tmp) / "map.json"
+        mapping.write_text(json.dumps({"schema": "tauceti-progress.migration/v1", "mappings": [
+            {"from": FORGEJO_PR, "to": "github:https://github.com/TauCetiProject/TauCeti#42"}]}))
+        evidence_file(w.evidence, marker_ref=FORGEJO_PR)
+        with patch.dict(os.environ, TAUCETI_PROGRESS_HISTORY_MAP=str(mapping)):
+            w.ready()
+        facts = w.load("facts")
+        [pull] = {r["ref"]: r for r in facts["evidence"]}[FORGEJO_PR]["pulls"]
+        assert pull["status"] == "not-landed" and pull["merge_commit"] is None, pull
+        assert pull["declarations"] == [] and pull["number"] == FORGEJO_PR
+        by = {d["name"]: d for d in facts["declarations"]}
+        assert "TauCeti.beta" not in by, by
+
+
+def test_a_marker_ref_must_name_a_repository_that_lands_on_the_mainline():
+    for ref in ("forgejo:https://git.taucetiproject.org/taucetiproject/tauceti@2#7",
+                "forgejo:https://elsewhere.example/taucetiproject/tauceti@1#7",
+                "forgejo:https://git.taucetiproject.org/TauCetiProject/TauCeti@1#7",
+                "forgejo:https://git.taucetiproject.org/taucetiproject/tauceti#7", "#0", "x",
+                "github:https://github.com/taucetiproject/tauceti@1#7"):
+        try:
+            audit.parse_evidence_arg(f"marker:{ref}")
+        except audit.AuditError as exc:
+            assert "marker evidence names" in str(exc), exc
+        else:
+            raise AssertionError(ref)
+    assert audit.parse_evidence_arg(f"marker:{FORGEJO_PR}") == {"kind": "marker", "ref": FORGEJO_PR}
 
 
 def test_a_missing_declaration_is_listed_not_dropped():

@@ -88,6 +88,28 @@ class SourceWindows(unittest.TestCase):
         self.assertEqual(window.find_merge_commit(self.root, 7, ref="main", **options), tip)
         self.assertEqual(window.find_merge_commit(self.root, 103, ref="main", **options), before)
         self.assertEqual(window.window_prs(self.root, before, tip, **options), [7])
+        # Looked up by citation: the renumbered one is found through its own commit, and the report
+        # repository's #103 is its number, which the map gives that commit.
+        for citation in (PullSource(self.github, 7), PullSource(self.native, 103)):
+            self.assertEqual(window.find_merge_commit(self.root, 103, ref="main", citation=citation, **options),
+                             before)
+        self.assertEqual(window.find_merge_commit(self.root, 7, ref="main", citation=PullSource(self.native, 7),
+                                                  **options), tip)
+
+    def test_a_renumbered_citation_is_not_landed_by_another_pull_request_of_its_number(self):
+        mapping = MigrationMap.parse({"schema": "tauceti-progress.migration/v1", "mappings": [
+            {"from": PullSource(self.github, 7).key, "to": PullSource(self.native, 103).key}]})
+        options = {"repository": self.native, "legacy_repository": self.github, "migration": mapping}
+        native = self.commit(f"native merge (#103)\n\nSource-PR: {PullSource(self.native, 103).key}")
+        self.assertEqual(window.find_merge_commit(self.root, 103, ref="main", **options), native)
+        self.assertEqual(window.find_merge_commit(self.root, 103, ref="main", citation=PullSource(self.native, 103),
+                                                  **options), native)
+        self.assertIsNone(window.find_merge_commit(self.root, 103, ref="main", citation=PullSource(self.github, 7),
+                                                   **options))
+        # With both, the history is refused rather than either commit chosen.
+        self.commit("old GitHub merge (#7)")
+        with self.assertRaisesRegex(window.GitError, "same report PR number"):
+            window.find_merge_commit(self.root, 103, ref="main", citation=PullSource(self.github, 7), **options)
 
     def test_unqualified_history_requires_an_explicit_legacy_namespace(self):
         tip = self.commit("historical GitHub merge (#7)")
