@@ -878,6 +878,61 @@ def test_names_absent_at_r_are_capped_and_counted():
         assert "(1 more not listed)" in prompt and "1 name(s) removed or renamed since" in prompt
 
 
+def land(w, subject, path, declarations, body=""):
+    """Land a module of one-line theorems in a World, documented and exported: `declarations` maps each
+    name to `(kind, docstring)`."""
+    lines = [f"theorem {name} : True := trivial" for name in declarations]
+    commit(w.code, subject + (f"\n\n{body}" if body else ""), {path: "\n".join(lines) + "\n"})
+    w.landed = {**getattr(w, "landed", {}), path: declarations}
+    w.R = git(w.code, "rev-parse", "HEAD")
+    facts = json.loads(gzip.decompress(facts_bundle(w.R)))
+    exported = json.loads(gzip.decompress(statements_bundle(w.R)))
+    for file, declared in w.landed.items():
+        module = file.removesuffix(".lean").replace("/", ".")
+        facts["modules"][file] = {
+            name: {"kind": kind, "file": file, "start": n, "end": n, "doc": doc,
+                   "url": f"{BASE}/{file.removesuffix('.lean')}.html#{name}"}
+            for n, (name, (kind, doc)) in enumerate(declared.items(), 1)}
+        exported["declarations"].update({
+            name: statement(module, kind, [], f"Statement of {name}") for name, (kind, _) in declared.items()})
+    w.facts_raw = gzip.compress(json.dumps(facts).encode())
+    w.statements_raw = gzip.compress(json.dumps(exported).encode())
+    return w
+
+
+def cite_markers(w, *refs):
+    w.evidence.write_text(json.dumps({"schema": audit.EVIDENCE_SCHEMA, "evidence": [
+        {"kind": "marker", "ref": ref, "author": WRITER, "title": "t", "body": MARKER_BODY} for ref in refs]}))
+    return w
+
+
+GAMMAS = {"TauCeti.gamma_apply": ("theorem", ""), "TauCeti.aux": ("theorem", "A step."),
+          "TauCeti.instGamma": ("instance", "**Gamma** as an instance."),
+          "TauCeti.zeta": ("theorem", "**The main theorem.** It holds.")}
+
+
+def test_a_pull_request_shows_its_main_results_first_and_names_what_is_cut():
+    with tempfile.TemporaryDirectory() as tmp:
+        w = cite_markers(land(World(tmp), "feat: gamma (#103)", "TauCeti/G.lean", GAMMAS), "103")
+        assert w.make_plan()[0] == 0
+        with patch.object(audit.facts_mod, "MAX_DECLS_PER_PR", 2):
+            rc, out, err = w.make_facts()
+        assert rc == 0, err
+        facts = w.load("facts")
+        assert [d["name"] for d in facts["declarations"]] == ["TauCeti.zeta", "TauCeti.instGamma"]
+        [pull] = facts["evidence"][0]["pulls"]
+        assert pull["truncated_declarations"] == 2
+        assert pull["cut_declarations"] == ["TauCeti.aux", "TauCeti.gamma_apply"], pull
+        prompt = render(w)
+        assert "2 declaration(s) attributed to pull requests" in prompt
+        assert ("-----BEGIN NAMES OF DECLARATIONS NOT SHOWN-----\nTauCeti.aux\nTauCeti.gamma_apply\n"
+                "-----END NAMES OF DECLARATIONS NOT SHOWN-----") in prompt
+        with patch.object(audit, "MAX_CUT_NAMES", 1):
+            assert "TauCeti.aux\n… and 1 more\n-----END" in render(w)
+        refusal(w, answer_obj(verdict="incomplete", declarations=["TauCeti.aux"], evidence=[
+            {"kind": "marker", "ref": "103", "supports": False}]), "not among the declarations given")
+
+
 def test_facts_refuse_another_plan():
     with tempfile.TemporaryDirectory() as tmp:
         w = World(tmp).ready()

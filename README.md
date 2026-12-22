@@ -601,8 +601,10 @@ that evidence has `independent: false`.
 checkout; it reads no network. A pull request, whether a marker or one a credit names, is located on
 R's first-parent history and expanded by the report facts' attribution (`facts.collect` over the
 range from its merge commit's parent to R): the declarations that exist at R and whose source lines
-it wrote, wholly (added) or in part (revised), at most 40 per pull request. A pull request not on
-that history is listed as not landed; one to which no declaration is attributed is listed as such.
+it wrote, wholly (added) or in part (revised), at most 40 per pull request: those whose docstring
+opens with a bold title first, then the other documented ones, then the rest, instances last in
+each. The names of the ones left out are kept as `cut_declarations`, and the prompt lists up to 200
+such names. A pull request not on that history is listed as not landed; one to which no declaration is attributed is listed as such.
 A landed pull request also gets `absent_at_revision`, `{"names": [...], "truncated": N}`, when its
 merge commit added declaration headers whose names match no declaration at R: the names as written
 on those lines (private declarations skipped, `_root_.` dropped), at most 40, with the rest

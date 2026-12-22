@@ -41,6 +41,8 @@ MAX_DECLARATIONS = assessments.MAX_DECLARATIONS
 MAX_STATEMENT_CHARS = 2000
 MAX_BODY_CHARS = 4000
 MAX_NOTE_CHARS = 4000
+# Names of declarations left out for a cap, listed in the prompt without their statements.
+MAX_CUT_NAMES = 200
 
 ANSWER_KEYS = {"verdict", "evidence", "declarations", "reason"}
 JUDGMENT_KEYS = {"kind", "ref", "supports"}
@@ -571,6 +573,14 @@ def _absent_at_revision(code_dir, merge, present):
     return names[:facts_mod.MAX_DECLS_PER_PR], max(0, len(names) - facts_mod.MAX_DECLS_PER_PR)
 
 
+def prominence(declaration):
+    """Sort key putting the results a pull request is about before its supporting lemmas, read from
+    what the documentation gives: a docstring opening with a bold title, then any docstring, then none
+    (`simp` and projection lemmas, mostly), and within each the instances last."""
+    doc = declaration["doc"]
+    return (0 if doc.startswith("**") else 1 if doc else 2, declaration["kind"] == "instance", declaration["name"])
+
+
 def _pull_declarations(code_dir, number, revision, docs, history, source, present, cited=None):
     """`(row, declarations)` for one pull request: where it landed on R's first-parent chain, the
     declarations it added or revised that still exist at R, by `facts.collect`'s attribution, and
@@ -589,13 +599,12 @@ def _pull_declarations(code_dir, number, revision, docs, history, source, presen
     except facts_mod.FactsError:
         return {"number": number, "status": "no-declarations", "merge_commit": merge, "declarations": [],
                 "truncated_declarations": 0, **gone}, []
-    row = next((p for p in got["prs"] if p["number"] == number), None) or {"declarations": [],
-                                                                          "truncated_declarations": 0}
-    keep = set(row["declarations"])
-    decls = [d for d in got["declarations"] if d["name"] in keep]
+    # `collect` lists every declaration it attributes; only its per-pull rows are capped, by name.
+    decls = sorted(got["declarations"], key=prominence)
+    shown, cut = decls[:facts_mod.MAX_DECLS_PER_PR], decls[facts_mod.MAX_DECLS_PER_PR:]
     return {"number": number, "status": "expanded", "merge_commit": merge,
-            "declarations": sorted(keep), "truncated_declarations": row["truncated_declarations"],
-            **gone}, decls
+            "declarations": [d["name"] for d in shown], "truncated_declarations": len(cut),
+            **({"cut_declarations": [d["name"] for d in cut]} if cut else {}), **gone}, shown
 
 
 def _history_number(pull, history):
@@ -677,7 +686,7 @@ def collect(plan, code_dir, *, docs, statements, plan_sha256):
                 pulls_seen[number] = ({**row, "number": number}, decls)
             row, decls = pulls_seen[number]
             pulls.append(row)
-            for d in sorted(decls, key=lambda d: (0 if d["doc"] else 1, d["name"])):
+            for d in decls:
                 pr_rows.append((d, key, number))
         rows.append({"kind": item["kind"], "ref": item["ref"], "pulls": pulls,
                      "named": [dict(d) for d in item.get("declarations") or []]})
@@ -731,7 +740,7 @@ def read_facts(data, plan_sha256):
 # --- prompt -----------------------------------------------------------------------------------
 
 _FENCES = ("ROADMAP TEXT", "UNVERIFIED PR DESCRIPTION", "UNVERIFIED CREDIT NOTE", "DECLARATION STATEMENTS",
-           "REMOVED OR RENAMED SINCE")
+           "REMOVED OR RENAMED SINCE", "NAMES OF DECLARATIONS NOT SHOWN")
 
 
 def _fence_strings():
@@ -863,6 +872,16 @@ def _evidence_section(plan, facts):
     return "\n".join(parts).strip() or "No evidence is under review: judge the section alone."
 
 
+def _cut_names(facts):
+    """The names of the declarations the caps left out, in the order they were cut, each once."""
+    names = dict.fromkeys(d["name"] for d in facts["cut"])
+    for row in facts["evidence"]:
+        for pull in row["pulls"]:
+            names.update(dict.fromkeys(pull.get("cut_declarations") or ()))
+    shown = {d["name"] for d in facts["declarations"]}
+    return [n for n in names if n not in shown]
+
+
 def _cuts(facts):
     counts = facts["counts"]
     lines = []
@@ -884,7 +903,14 @@ def _cuts(facts):
                      "\"statement cut\" in its heading.")
     if not lines:
         return ""
-    return "## What was cut\n\nThe material below is incomplete:\n\n" + "\n".join(lines) + "\n"
+    out = "## What was cut\n\nThe material below is incomplete:\n\n" + "\n".join(lines) + "\n"
+    names = _cut_names(facts)
+    if names:
+        more = f"\n… and {len(names) - MAX_CUT_NAMES} more" if len(names) > MAX_CUT_NAMES else ""
+        out += ("\nThe declarations not listed, by name. Their statements are not given, and an answer cannot "
+                "name them:\n\n"
+                + fenced("NAMES OF DECLARATIONS NOT SHOWN", "\n".join(names[:MAX_CUT_NAMES]) + more) + "\n")
+    return out
 
 
 def render_prompt(plan, facts, template):
