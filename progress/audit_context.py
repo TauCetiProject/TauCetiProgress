@@ -86,12 +86,16 @@ def marker_commits(code_dir, revision, area):
     return [tuple(row.split("\n", 1)) for row in out.split("\0") if "\n" in row]
 
 
-def _sources():
-    """`{web address or name: ref maker}` of the repositories whose pull requests can have landed."""
+def _sources(report):
+    """`{web address or name: ref maker}` of the repositories whose pull requests can have landed, for a
+    history whose report repository is `report`."""
     from .gh import CODE_REPO
     from .provenance import PullSource, commit_sources
 
-    out = {f"https://github.com/{CODE_REPO}": int, CODE_REPO: int, CODE_REPO.rsplit("/", 1)[-1]: int}
+    content = PullSource.parse(f"{CODE_REPO}#1").repository
+    # The history lookup reads a plain number as the report repository's.
+    make = int if report is None or report.key == content.key else (lambda n: f"{content.key}#{n}")
+    out = {content.url: make, CODE_REPO: make, CODE_REPO.rsplit("/", 1)[-1]: make}
     for repository, native_id in commit_sources():
         prefix = f"{repository}@{native_id}"
         url = PullSource.parse(f"{prefix}#1").repository.url
@@ -99,11 +103,14 @@ def _sources():
     return {k.casefold(): v for k, v in out.items()}
 
 
-def mentioned_pulls(text, own):
+def mentioned_pulls(text, own, repository=None):
     """The pull requests `text` mentions, in order, as a marker evidence item names them: a number of
     the content repository or a qualified key. A bare `#N` belongs to the repository of `own`, the
-    pull request the text describes; a mention of any other repository is not read."""
-    sources = _sources()
+    pull request the text describes; a mention of any other repository is not read. `repository` is
+    the report repository of the history they are looked up in, by default the content repository;
+    under another one, a mention of the content repository by name or address is a qualified key too
+    (`github:https://github.com/<owner>/<repo>#N`)."""
+    sources = _sources(repository)
     out = {}
     for m in _MENTION_RE.finditer(text):
         if m.group(2) is None:

@@ -645,21 +645,26 @@ def test_a_marker_on_a_forgejo_queue_pull_request_is_expanded_like_a_github_one(
         assert "Pull request https://git.taucetiproject.org/taucetiproject/tauceti/pulls/7 added" in prompt
 
 
+def forgejo_binding(tmp):
+    """A `--source` file binding the Forgejo content and roadmap repositories."""
+    forge = {"kind": "forgejo", "url": "https://git.taucetiproject.org"}
+    binding = pathlib.Path(tmp) / "source.json"
+    binding.write_text(json.dumps({
+        "schema": "tauceti-progress.source/v1",
+        "content": {"forge": forge, "name": "TauCetiProject/TauCeti", "id": 1},
+        "roadmap": {"forge": forge, "name": "TauCetiProject/TauCetiRoadmap", "id": 2},
+        "legacy_content": None, "legacy_through": None}))
+    return str(binding)
+
+
 def test_a_forgejo_marker_is_found_through_a_source_binding_of_its_own_repository():
     """Bound to the Forgejo repository itself, the history names its pull requests by number."""
     subject = "feat: beta\n\nSource-PR: forgejo:https://git.taucetiproject.org/TauCetiProject/TauCeti@1#7"
     with tempfile.TemporaryDirectory() as tmp:
         # Only the Forgejo citation: a native binding reads GitHub subjects only through a migration.
         w = World(tmp, beta_subject=subject, alpha_subject="feat: alpha")
-        forge = {"kind": "forgejo", "url": "https://git.taucetiproject.org"}
-        binding = pathlib.Path(tmp) / "source.json"
-        binding.write_text(json.dumps({
-            "schema": "tauceti-progress.source/v1",
-            "content": {"forge": forge, "name": "TauCetiProject/TauCeti", "id": 1},
-            "roadmap": {"forge": forge, "name": "TauCetiProject/TauCetiRoadmap", "id": 2},
-            "legacy_content": None, "legacy_through": None}))
         evidence_file(w.evidence, marker_ref=FORGEJO_PR)
-        rc, out, err = w.make_plan("--source", str(binding))
+        rc, out, err = w.make_plan("--source", forgejo_binding(tmp))
         assert rc == 0, (out, err)
         w.make_facts()
         facts = w.load("facts")
@@ -1043,6 +1048,40 @@ def test_a_bare_mention_belongs_to_the_repository_of_the_pull_request_described(
     prefix = FORGEJO_PR.rpartition("#")[0]
     assert mentioned(text, FORGEJO_PR) == [f"{prefix}#12", 13, f"{prefix}#16"]
     assert mentioned(text, 12) == [7, 13, f"{prefix}#16"]
+
+
+def test_a_github_mention_is_not_the_bound_forgejo_repositorys_number():
+    github, forgejo = "github:https://github.com/taucetiproject/tauceti#101", FORGEJO_PR.rpartition("#")[0]
+
+    def context(source_pr, mention, mappings=()):
+        """The context when `alpha` landed as `source_pr` and Forgejo #7, the evidence, has `mention`."""
+        with tempfile.TemporaryDirectory() as tmp:
+            w = World(tmp, alpha_subject=f"feat: alpha\n\nSource-PR: {source_pr}",
+                      beta_subject=f"feat: beta\n\nSource-PR: {FORGEJO_PR}")
+            set_section(w, "### 1.1 S\n\nProve it.")
+            w.evidence.write_text(json.dumps({"schema": audit.EVIDENCE_SCHEMA, "evidence": [
+                {"kind": "marker", "ref": FORGEJO_PR, "author": WRITER, "title": "t",
+                 "body": target(KEY) + f"\nBuilds on {mention}."}]}))
+            mapping = pathlib.Path(tmp) / "map.json"
+            mapping.write_text(json.dumps({"schema": "tauceti-progress.migration/v1", "mappings": [
+                {"from": a, "to": b} for a, b in mappings]}))
+            with patch.dict(os.environ, TAUCETI_PROGRESS_HISTORY_MAP=str(mapping)):
+                rc, out, err = w.make_plan("--source", forgejo_binding(tmp))
+                assert rc == 0, (out, err)
+                rc, out, err = w.make_facts()
+                assert rc == 0, (out, err)
+            found = w.load("facts")["context"]
+            return ([p["number"] for p in found["pulls"]], found["not_landed"],
+                    [d["name"] for d in found["declarations"]])
+
+    for mention in ("https://github.com/TauCetiProject/TauCeti/pull/101", "TauCetiProject/TauCeti#101", "TauCeti#101"):
+        # An unrelated Forgejo #101 landed; GitHub's #101 did not.
+        assert context(f"{forgejo}#101", mention) == ([], [github], []), mention
+        moved = [(github, f"{forgejo}#202")]
+        assert context(github, mention, moved) == ([github], [], ["TauCeti.alpha"]), mention
+        # The map alone is no landing: this #202 is the Forgejo repository's own.
+        assert context(f"{forgejo}#202", mention, moved) == ([], [github], []), mention
+    assert context(f"{forgejo}#101", "#101") == ([f"{forgejo}#101"], [], ["TauCeti.alpha"])
 
 
 def test_the_caller_can_name_context_pull_requests():

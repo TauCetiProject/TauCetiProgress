@@ -703,7 +703,8 @@ def _context_pulls(plan, code_dir, history, names, expanded):
               and any(audit_context.marks_section(m, area, plan["key"], names) for m in target_markers(message))]
     marked += [assessments.marker_pull(ref) for ref in plan.get("context") or ()]
     mentioned = [pull for item in plan["evidence"] if item["kind"] == "marker" and item.get("body")
-                 for pull in audit_context.mentioned_pulls(item["body"], assessments.marker_pull(item["ref"]))]
+                 for pull in audit_context.mentioned_pulls(item["body"], assessments.marker_pull(item["ref"]),
+                                                           history.get("repository"))]
     seen, found, not_landed = set(expanded), {"marker": [], "mentioned": []}, []
     for why, pulls in (("marker", marked), ("mentioned", mentioned[:MAX_MENTIONS_READ])):
         for pull in dict.fromkeys(pulls):
