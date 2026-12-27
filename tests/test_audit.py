@@ -937,6 +937,14 @@ def target(section_id, **over):
     return "<!--tauceti-target:v1 " + json.dumps({"focus": AREA, "id": section_id, **over}) + "-->"
 
 
+def set_section(w, text):
+    """Give a World's section `text` and no pinned statement."""
+    fp, parts = produced({**SECTION, "text": text, "lean": []})
+    w.material.write_text(json.dumps(material(w.roadmap_commit, text=text, lean=[], fp=fp, fp_shown=fp[:12],
+                                              parts=parts)))
+    return w
+
+
 def section_world(tmp, text, description="", context=None):
     """A World whose section has `text` and whose one piece of evidence is #106, the last of the pull
     requests that landed for it: #103 with a partial marker, #104 with the slug of a target the text
@@ -951,10 +959,7 @@ def section_world(tmp, text, description="", context=None):
          target("PowerSeries.1.2"))
     land(w, "feat: last (#106)", "TauCeti/Last.lean", {"TauCeti.lastMain": ("theorem", "**Last.** Main.")},
          target(KEY))
-    section = {**SECTION, "text": text, "lean": []}
-    fp, parts = produced(section)
-    w.material.write_text(json.dumps(material(w.roadmap_commit, text=text, lean=[], fp=fp, fp_shown=fp[:12],
-                                              parts=parts)))
+    set_section(w, text)
     data = {"schema": audit.EVIDENCE_SCHEMA, "evidence": [
         {"kind": "marker", "ref": "106", "author": WRITER, "title": "last", "body": target(KEY) + "\n" + description}]}
     if context is not None:
@@ -1075,6 +1080,44 @@ def test_context_is_capped_and_leaves_what_a_credit_names():
             assert w.make_facts()[0] == 0
         facts = w.load("facts")
         assert len(facts["declarations"]) == 1 and len(facts["context"]["declarations"]) == 1
+
+
+def test_a_declaration_past_its_pull_requests_cap_is_still_the_evidences():
+    names = [f"TauCeti.big{i:02}" for i in range(audit.facts_mod.MAX_DECLS_PER_PR + 1)]
+    with tempfile.TemporaryDirectory() as tmp:
+        w = land(World(tmp), "feat: big (#103)", "TauCeti/Big.lean", dict.fromkeys(names, ("theorem", "")))
+        cite_markers(set_section(w, "### 1.1 S\n\nSee `TauCeti/Big.lean`."), "103").ready()
+        facts = w.load("facts")
+        assert facts["evidence"][0]["pulls"][0]["cut_declarations"] == names[-1:]
+        assert [d["name"] for d in facts["declarations"]] == names and facts["context"]["declarations"] == []
+        last = facts["declarations"][-1]
+        assert (last["status"], last["evidence"], last["via"]) == ("present", ["marker:103"], ["pr:103"]), last
+        assert facts["counts"]["declarations"] == len(names)
+        prompt = render(w)
+        assert f"### {names[-1]} (TauCeti; present; from marker:103 via pr:103)" in prompt
+        assert "## What was cut" not in prompt and "NAMES OF DECLARATIONS NOT SHOWN" not in prompt
+        rc, out, err = apply(w, answer_obj(declarations=names[-1:], evidence=[
+            {"kind": "marker", "ref": "103", "supports": True}]))
+        assert rc == 0, (out, err)
+
+
+def test_a_declaration_of_the_evidence_that_gave_way_to_context_is_still_the_evidences():
+    refs = ("103", "104", "105")
+    with tempfile.TemporaryDirectory() as tmp:
+        w = World(tmp)
+        for n, body in [*((ref, "") for ref in refs), ("106", target(KEY))]:
+            land(w, f"feat: {n} (#{n})", f"TauCeti/P{n}.lean",
+                 {f"TauCeti.p{n}{x}": ("theorem", "") for x in "ab"}, body)
+        cite_markers(set_section(w, "### 1.1 S\n\nProve `p105b`."), *refs)
+        assert w.make_plan()[0] == 0
+        with patch.object(audit, "MAX_DECLARATIONS", 6), patch.object(audit, "MAX_CONTEXT", 2):
+            assert w.make_facts()[0] == 0
+        facts = w.load("facts")
+        # Four of the evidence's six keep their places; the one the text names takes one of the context's two.
+        assert [(d["name"], d["evidence"]) for d in facts["declarations"]] == [
+            (f"TauCeti.p{name}", [f"marker:{name[:3]}"]) for name in ("103a", "103b", "104a", "104b", "105b")]
+        assert facts["cut"] == [{"name": "TauCeti.p105a", "in": "TauCeti"}]
+        assert [d["name"] for d in facts["context"]["declarations"]] == ["TauCeti.p106a"]
 
 
 def test_a_context_declaration_is_recorded_but_cannot_confirm_alone():

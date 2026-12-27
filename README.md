@@ -654,8 +654,10 @@ each shows its main results, from at most 20 pull requests; with the evidence's 
 200 one record can name, evidence giving way before context does but never a declaration a credit
 names. What was cut is kept by name in `context.cut` and `context.cut_pulls`. A context declaration
 has an empty `evidence` list; an answer may name it, and the record then holds it with its
-`statement_sha256` like any other, so that a later change to it makes the section due again. Each
-context pull request costs a few seconds of history reading.
+`statement_sha256` like any other, so that a later change to it makes the section due again. A
+declaration of the evidence that a cap left out, when it is found this way, takes one of the 60 places
+but is not context: it is listed after the evidence's other declarations, with the `evidence` it came
+from. Each context pull request costs a few seconds of history reading.
 
 **`prompt`** prints the section's text and inherited context, the evidence, the declarations
 with their statements, and the context declarations under a heading that says they are not evidence,

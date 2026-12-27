@@ -623,7 +623,8 @@ def _pull_declarations(code_dir, number, revision, docs, history, source, presen
     declarations it added or revised that still exist at R, by `facts.collect`'s attribution, and
     the names it declared that R no longer has. `cited`, for a qualified pull request, is its
     citation, which the landing commit must carry (`window.find_merge_commit`). `present` None skips
-    the names R no longer has. At most `cap` declarations, those in `wanted` first."""
+    the names R no longer has. The row lists at most `cap` declarations, those in `wanted` first; the
+    declarations returned are all of them, in the same order."""
     merge = window.find_merge_commit(code_dir, number, ref=revision, citation=cited, **history)
     if merge is None:
         return {"number": number, "status": "not-landed", "merge_commit": None, "declarations": [],
@@ -643,7 +644,7 @@ def _pull_declarations(code_dir, number, revision, docs, history, source, presen
     cut = decls[len(shown):]
     return {"number": number, "status": "expanded", "merge_commit": merge,
             "declarations": [d["name"] for d in shown], "truncated_declarations": len(cut),
-            **({"cut_declarations": [d["name"] for d in cut]} if cut else {}), **gone}, shown
+            **({"cut_declarations": [d["name"] for d in cut]} if cut else {}), **gone}, decls
 
 
 def _history_number(pull, history):
@@ -770,15 +771,15 @@ def collect(plan, code_dir, *, docs, statements, plan_sha256):
         except (ValueError, TypeError):
             raise docs_mod.ReplanRequired("invalid saved source repository binding; replan") from None
 
+    # Every declaration of the evidence, and in `order` those its pull requests' caps leave in.
     table = {}
-    order = []
+    order = {}
 
-    def note(name, where, key, via, extra=None):
+    def note(name, where, key, via, extra=None, within=True):
         k = (where, name)
-        if k not in table:
-            table[k] = {"name": name, "in": where, "evidence": [], "via": []}
-            order.append(k)
-        row = table[k]
+        row = table.setdefault(k, {"name": name, "in": where, "evidence": [], "via": []})
+        if within:
+            order.setdefault(k)
         if key not in row["evidence"]:
             row["evidence"].append(key)
         if via not in row["via"]:
@@ -808,13 +809,13 @@ def collect(plan, code_dir, *, docs, statements, plan_sha256):
                 pulls_seen[number] = ({**row, "number": number}, decls)
             row, decls = pulls_seen[number]
             pulls.append(row)
-            for d in decls:
-                pr_rows.append((d, key, number))
+            for i, d in enumerate(decls):
+                pr_rows.append((d, key, number, i < len(row["declarations"])))
         rows.append({"kind": item["kind"], "ref": item["ref"], "pulls": pulls,
                      "named": [dict(d) for d in item.get("declarations") or []]})
-    for d, key, number in pr_rows:
+    for d, key, number, within in pr_rows:
         note(d["name"], "TauCeti", key, f"pr:{number}",
-             {"url": d["url"], "doc": d["doc"], "file": d["file"], "new": d["new"]})
+             {"url": d["url"], "doc": d["doc"], "file": d["file"], "new": d["new"]}, within)
 
     declarations = []
     for k in order:
@@ -833,21 +834,30 @@ def collect(plan, code_dir, *, docs, statements, plan_sha256):
     candidates, pulls_read = _context_candidates(plan, code_dir, docs, history, source, refs, expanded)
     # Evidence and context share one record's limit. Context gets up to MAX_CONTEXT of it, but never
     # the place of a declaration a credit names; those come first among the evidence's.
-    listed = {name for _, name in order[:MAX_DECLARATIONS]}
+    listed = {name for _, name in list(order)[:MAX_DECLARATIONS]}
     reserve = min(MAX_CONTEXT, MAX_DECLARATIONS // 2, sum(1 for c in candidates if c["name"] not in listed))
     named = sum(1 for d in declarations if "named" in d["via"])
     room = min(MAX_DECLARATIONS, max(MAX_DECLARATIONS - reserve, named))
     cut, declarations = declarations[room:], declarations[:room]
     listed = {d["name"] for d in declarations}
-    context, context_cut = [], []
+    places = min(MAX_CONTEXT, MAX_DECLARATIONS - len(declarations))
+    context, context_cut, restored = [], [], {}
     for row in candidates:
-        if row["name"] in listed:
+        name = row["name"]
+        if name in listed:
             continue
-        info = statements.get(row["name"])
-        if info is None or len(context) >= min(MAX_CONTEXT, MAX_DECLARATIONS - len(declarations)):
-            context_cut.append(row["name"])
+        info = statements.get(name)
+        if info is None or len(context) + len(restored) >= places:
+            context_cut.append(name)
+        elif own := table.get(("TauCeti", name)):
+            # A cap left this one out, and the section asks for it: it is still the evidence's.
+            own.update(_statement_view(info), status="present")
+            restored[name] = own
         else:
             context.append(_documented(row, info, docs))
+    declarations += restored.values()
+    listed.update(restored)
+    cut = [d for d in cut if d["name"] not in restored]
     counts = {
         "evidence": len(rows),
         "pulls": len(pulls_seen),
@@ -861,7 +871,8 @@ def collect(plan, code_dir, *, docs, statements, plan_sha256):
         "cut_declarations": len(cut),
         "context": len(context),
         "cut_context": len(context_cut),
-        "truncated_pull_declarations": sum(r["truncated_declarations"] for r, _ in pulls_seen.values()),
+        "truncated_pull_declarations": sum(name not in listed for r, _ in pulls_seen.values()
+                                           for name in r.get("cut_declarations") or ()),
         "cut_statements": sum(1 for d in declarations + context if d.get("statement_cut")),
     }
     return {"schema": FACTS_SCHEMA, "plan_sha256": plan_sha256, "key": plan["key"],
