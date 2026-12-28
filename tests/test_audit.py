@@ -1050,38 +1050,54 @@ def test_a_bare_mention_belongs_to_the_repository_of_the_pull_request_described(
     assert mentioned(text, 12) == [7, 13, f"{prefix}#16"]
 
 
+def bound_context(source_pr, mention="nothing", mappings=(), listed=(), alpha_body=""):
+    """The context under a Forgejo binding when `alpha` landed as `source_pr`, Forgejo #7, the evidence,
+    has `mention` in its description, and the caller has `listed` these refs."""
+    with tempfile.TemporaryDirectory() as tmp:
+        w = World(tmp, alpha_subject=f"feat: alpha\n\n{alpha_body}\n\nSource-PR: {source_pr}",
+                  beta_subject=f"feat: beta\n\nSource-PR: {FORGEJO_PR}")
+        set_section(w, "### 1.1 S\n\nProve it.")
+        w.evidence.write_text(json.dumps({"schema": audit.EVIDENCE_SCHEMA, "evidence": [
+            {"kind": "marker", "ref": FORGEJO_PR, "author": WRITER, "title": "t",
+             "body": target(KEY) + f"\nBuilds on {mention}."}],
+            "context": [{"kind": "marker", "ref": ref} for ref in listed]}))
+        mapping = pathlib.Path(tmp) / "map.json"
+        mapping.write_text(json.dumps({"schema": "tauceti-progress.migration/v1", "mappings": [
+            {"from": a, "to": b} for a, b in mappings]}))
+        with patch.dict(os.environ, TAUCETI_PROGRESS_HISTORY_MAP=str(mapping)):
+            rc, out, err = w.make_plan("--source", forgejo_binding(tmp))
+            assert rc == 0, (out, err)
+            rc, out, err = w.make_facts()
+            assert rc == 0, (out, err)
+        found = w.load("facts")["context"]
+        return ([p["number"] for p in found["pulls"]], found["not_landed"],
+                [d["name"] for d in found["declarations"]])
+
+
 def test_a_github_mention_is_not_the_bound_forgejo_repositorys_number():
     github, forgejo = "github:https://github.com/taucetiproject/tauceti#101", FORGEJO_PR.rpartition("#")[0]
-
-    def context(source_pr, mention, mappings=()):
-        """The context when `alpha` landed as `source_pr` and Forgejo #7, the evidence, has `mention`."""
-        with tempfile.TemporaryDirectory() as tmp:
-            w = World(tmp, alpha_subject=f"feat: alpha\n\nSource-PR: {source_pr}",
-                      beta_subject=f"feat: beta\n\nSource-PR: {FORGEJO_PR}")
-            set_section(w, "### 1.1 S\n\nProve it.")
-            w.evidence.write_text(json.dumps({"schema": audit.EVIDENCE_SCHEMA, "evidence": [
-                {"kind": "marker", "ref": FORGEJO_PR, "author": WRITER, "title": "t",
-                 "body": target(KEY) + f"\nBuilds on {mention}."}]}))
-            mapping = pathlib.Path(tmp) / "map.json"
-            mapping.write_text(json.dumps({"schema": "tauceti-progress.migration/v1", "mappings": [
-                {"from": a, "to": b} for a, b in mappings]}))
-            with patch.dict(os.environ, TAUCETI_PROGRESS_HISTORY_MAP=str(mapping)):
-                rc, out, err = w.make_plan("--source", forgejo_binding(tmp))
-                assert rc == 0, (out, err)
-                rc, out, err = w.make_facts()
-                assert rc == 0, (out, err)
-            found = w.load("facts")["context"]
-            return ([p["number"] for p in found["pulls"]], found["not_landed"],
-                    [d["name"] for d in found["declarations"]])
-
     for mention in ("https://github.com/TauCetiProject/TauCeti/pull/101", "TauCetiProject/TauCeti#101", "TauCeti#101"):
         # An unrelated Forgejo #101 landed; GitHub's #101 did not.
-        assert context(f"{forgejo}#101", mention) == ([], [github], []), mention
+        assert bound_context(f"{forgejo}#101", mention) == ([], [github], []), mention
         moved = [(github, f"{forgejo}#202")]
-        assert context(github, mention, moved) == ([github], [], ["TauCeti.alpha"]), mention
+        assert bound_context(github, mention, moved) == ([github], [], ["TauCeti.alpha"]), mention
         # The map alone is no landing: this #202 is the Forgejo repository's own.
-        assert context(f"{forgejo}#202", mention, moved) == ([], [github], []), mention
-    assert context(f"{forgejo}#101", "#101") == ([f"{forgejo}#101"], [], ["TauCeti.alpha"])
+        assert bound_context(f"{forgejo}#202", mention, moved) == ([], [github], []), mention
+    assert bound_context(f"{forgejo}#101", "#101") == ([f"{forgejo}#101"], [], ["TauCeti.alpha"])
+
+
+def test_a_listed_context_number_is_not_the_bound_forgejo_repositorys():
+    github, forgejo = "github:https://github.com/taucetiproject/tauceti#101", FORGEJO_PR.rpartition("#")[0]
+    # An unrelated Forgejo #101 landed; GitHub's #101 did not.
+    assert bound_context(f"{forgejo}#101", listed=["101"]) == ([], [], [])
+    moved = [(github, f"{forgejo}#202")]
+    assert bound_context(github, listed=["#101"], mappings=moved) == ([github], [], ["TauCeti.alpha"])
+    # The map alone is no landing: this #202 is the Forgejo repository's own.
+    assert bound_context(f"{forgejo}#202", listed=["101"], mappings=moved) == ([], [], [])
+    # One the history's own markers find too, as its #202, is read once.
+    assert bound_context(github, listed=["101"], mappings=moved, alpha_body=target(KEY)) == (
+        [202], [], ["TauCeti.alpha"])
+    assert bound_context(f"{forgejo}#101", listed=[f"{forgejo}#101"]) == ([f"{forgejo}#101"], [], ["TauCeti.alpha"])
 
 
 def test_the_caller_can_name_context_pull_requests():

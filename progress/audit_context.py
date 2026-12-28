@@ -8,6 +8,7 @@ numbers to look up in the documented library; nothing else a text says is passed
 or hostile text can only choose which true statements are shown, within `audit`'s caps.
 """
 
+import functools
 import re
 
 from . import facts as facts_mod
@@ -86,16 +87,26 @@ def marker_commits(code_dir, revision, area):
     return [tuple(row.split("\n", 1)) for row in out.split("\0") if "\n" in row]
 
 
+def content_pull(number, report=None):
+    """Pull request `number` of the GitHub content repository, in the form to look up in a history whose
+    report repository is `report` (by default the content repository): the number, or its qualified key
+    when that is another repository, since the lookup takes a plain number for the report repository's."""
+    from .gh import CODE_REPO
+    from .provenance import PullSource
+
+    pull = PullSource.parse(f"{CODE_REPO}#{number}")
+    return pull.number if report is None or report.key == pull.repository.key else pull.key
+
+
 def _sources(report):
     """`{web address or name: ref maker}` of the repositories whose pull requests can have landed, for a
     history whose report repository is `report`."""
     from .gh import CODE_REPO
     from .provenance import PullSource, commit_sources
 
-    content = PullSource.parse(f"{CODE_REPO}#1").repository
-    # The history lookup reads a plain number as the report repository's.
-    make = int if report is None or report.key == content.key else (lambda n: f"{content.key}#{n}")
-    out = {content.url: make, CODE_REPO: make, CODE_REPO.rsplit("/", 1)[-1]: make}
+    make = functools.partial(content_pull, report=report)
+    address = PullSource.parse(f"{CODE_REPO}#1").repository.url
+    out = {address: make, CODE_REPO: make, CODE_REPO.rsplit("/", 1)[-1]: make}
     for repository, native_id in commit_sources():
         prefix = f"{repository}@{native_id}"
         url = PullSource.parse(f"{prefix}#1").repository.url

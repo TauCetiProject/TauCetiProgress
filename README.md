@@ -650,7 +650,8 @@ stays that of the whole statement. The cost is one first-parent walk of R, and o
 A description is untrusted, and only the numbers of the pull requests it mentions are read from it:
 one counts when it landed on R's history, and what is shown is what the documentation attributes to
 it. A mention of the GitHub content repository, by name or address, keeps its repository when `--source`
-binds a Forgejo one: it is looked up through the migration map, never as the bound repository's own `#N`.
+binds a Forgejo one, and so does a plain number in the plan's `context` list: it is looked up through
+the migration map, never as the bound repository's own `#N`.
 At most 60 context declarations are shown, in that order, the pull requests taking turns so that
 each shows its main results, from at most 20 pull requests; with the evidence's they stay within the
 200 one record can name, evidence giving way before context does but never a declaration a credit

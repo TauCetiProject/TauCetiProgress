@@ -701,7 +701,9 @@ def _context_pulls(plan, code_dir, history, names, expanded):
     marked = [numbers[sha] for sha, message in audit_context.marker_commits(code_dir, revision, area)
               if numbers.get(sha) is not None
               and any(audit_context.marks_section(m, area, plan["key"], names) for m in target_markers(message))]
-    marked += [assessments.marker_pull(ref) for ref in plan.get("context") or ()]
+    # A listed number is the GitHub content repository's; those above are already the history's own.
+    listed = [assessments.marker_pull(ref) for ref in plan.get("context") or ()]
+    marked += [audit_context.content_pull(p, history.get("repository")) if isinstance(p, int) else p for p in listed]
     mentioned = [pull for item in plan["evidence"] if item["kind"] == "marker" and item.get("body")
                  for pull in audit_context.mentioned_pulls(item["body"], assessments.marker_pull(item["ref"]),
                                                            history.get("repository"))]
