@@ -1050,15 +1050,15 @@ def test_a_bare_mention_belongs_to_the_repository_of_the_pull_request_described(
     assert mentioned(text, 12) == [7, 13, f"{prefix}#16"]
 
 
-def bound_context(source_pr, mention="nothing", mappings=(), listed=(), alpha_body=""):
-    """The context under a Forgejo binding when `alpha` landed as `source_pr`, Forgejo #7, the evidence,
-    has `mention` in its description, and the caller has `listed` these refs."""
+def bound_context(source_pr, mention="nothing", mappings=(), listed=(), alpha_body="", evidence=FORGEJO_PR):
+    """The context under a Forgejo binding when `alpha` landed as `source_pr`, Forgejo #7, the evidence
+    (cited as `evidence`), has `mention` in its description, and the caller has `listed` these refs."""
     with tempfile.TemporaryDirectory() as tmp:
         w = World(tmp, alpha_subject=f"feat: alpha\n\n{alpha_body}\n\nSource-PR: {source_pr}",
                   beta_subject=f"feat: beta\n\nSource-PR: {FORGEJO_PR}")
         set_section(w, "### 1.1 S\n\nProve it.")
         w.evidence.write_text(json.dumps({"schema": audit.EVIDENCE_SCHEMA, "evidence": [
-            {"kind": "marker", "ref": FORGEJO_PR, "author": WRITER, "title": "t",
+            {"kind": "marker", "ref": evidence, "author": WRITER, "title": "t",
              "body": target(KEY) + f"\nBuilds on {mention}."}],
             "context": [{"kind": "marker", "ref": ref} for ref in listed]}))
         mapping = pathlib.Path(tmp) / "map.json"
@@ -1100,12 +1100,22 @@ def test_a_listed_context_number_is_not_the_bound_forgejo_repositorys():
     assert bound_context(f"{forgejo}#101", listed=[f"{forgejo}#101"]) == ([f"{forgejo}#101"], [], ["TauCeti.alpha"])
 
 
+def test_a_listed_context_number_is_not_the_forgejo_evidence_of_that_number():
+    github, forgejo = "github:https://github.com/taucetiproject/tauceti#7", FORGEJO_PR.rpartition("#")[0]
+    moved = [(github, f"{forgejo}#202")]
+    # As evidence, 7 is Forgejo's #7; in the list it is GitHub's, which landed as #202.
+    assert bound_context(github, listed=["7"], mappings=moved, evidence="7") == ([github], [], ["TauCeti.alpha"])
+    # The evidence itself, listed as well, stays evidence only, however the two cite it.
+    for evidence in ("7", FORGEJO_PR):
+        assert bound_context(github, listed=[FORGEJO_PR], mappings=moved, evidence=evidence) == ([], [], []), evidence
+
+
 def test_the_caller_can_name_context_pull_requests():
     refs = [{"kind": "marker", "ref": r} for r in ("105", "106", "999")]
     with tempfile.TemporaryDirectory() as tmp:
         w = section_world(tmp, "### 1.1 S\n\nProve it.", context=refs).ready()
         plan, facts = w.load("plan"), w.load("facts")
-        assert plan["context"] == ["105", "999"] and [e["ref"] for e in plan["evidence"]] == ["106"]
+        assert plan["context"] == ["105", "106", "999"] and [e["ref"] for e in plan["evidence"]] == ["106"]
         assert [p["number"] for p in facts["context"]["pulls"]] == [103, 105]
         for bad in ({"ref": "105"}, [{"kind": "credit", "ref": CREDIT}], [{"kind": "marker", "ref": "105", "x": 1}],
                     [{"kind": "marker", "ref": "x"}]):

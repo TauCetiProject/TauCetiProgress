@@ -566,7 +566,8 @@ The file may also hold `"context": [{"kind": "marker", "ref": "98"}, ...]`: land
 target marker for the section, partial ones included, that are not under review. `facts` shows their
 declarations as context (below). It finds such pull requests by itself when the commit that landed
 them carries the marker, so the list matters for those whose commit does not. The plan keeps it as
-`context`, without the pull requests that are also evidence.
+`context`; `facts` leaves out a pull request that is also evidence, which it knows by the commit that
+landed it and not by its number.
 
 A credit needs its record, the JSON of its commit on a credit chain of the section, and must be a
 credit of the section audited, at any fingerprint, which is what the gate accepts. A credit recorded

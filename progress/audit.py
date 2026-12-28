@@ -511,9 +511,10 @@ def build_plan(*, key, material, evidence, code_dir, ref=window.CODE_REF, docs=N
         plan["source"] = source
     if queue_reason is not None:
         plan["queue_reason"] = queue_reason
-    reviewed = {e["ref"] for e in evidence if e["kind"] == "marker"}
-    if refs := [r for r in context if r not in reviewed]:
-        plan["context"] = refs
+    if context:
+        # One that is evidence too is dropped by its landing commit (`_context_pulls`), not here by its
+        # ref: under a Forgejo binding the same number is GitHub's in this list and Forgejo's as evidence.
+        plan["context"] = list(context)
     return plan
 
 
@@ -694,8 +695,8 @@ def _context_pulls(plan, code_dir, history, names, expanded):
     """The landed pull requests to read context from, as `(pull, why)`: those the plan lists and those
     whose landing commit carries a target marker for the section (`marker`), then those an evidence
     pull request's description mentions (`mentioned`). `expanded` holds the landing commits read for
-    the evidence. Returns `(kept, cut, not_landed)`: the caps' cut, and mentions that landed nowhere on
-    R's history, which may not be pull requests at all."""
+    the evidence, whose pull requests are left out. Returns `(kept, cut, not_landed)`: the caps' cut, and
+    mentions that landed nowhere on R's history, which may not be pull requests at all."""
     revision, area = plan["revision"], plan["area"]
     numbers = dict(window.first_parent_prs(code_dir, revision, **history))
     marked = [numbers[sha] for sha, message in audit_context.marker_commits(code_dir, revision, area)
