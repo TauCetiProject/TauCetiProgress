@@ -110,8 +110,9 @@ __EVIDENCE_LIST__
 - `declarations` names the declarations you relied on, exactly as listed above with their statements,
   the context's included, none marked `missing` and none listed as removed or renamed since, or an
   empty list. A `confirms` answer names at least one, none marked `sorried`, and at least one Tau Ceti
-  declaration **of the evidence** marked `present`: context and Mathlib declarations alone cannot
-  confirm a section. If the section appears to be established by Mathlib alone, answer
+  declaration marked `present` that is **from a piece of evidence you give `supports: true`**:
+  declarations of the other evidence, context and Mathlib declarations alone cannot confirm a
+  section. If the section appears to be established by Mathlib alone, answer
   `not-assessed` and say in `reason` that the mathematics appears to be in Mathlib. That is not
   `incomplete`: Mathlib statements you were not shown establish no missing requirement.
 - `reason` says why, in at most 1,200 characters of plain text: no headings, no HTML comments, no

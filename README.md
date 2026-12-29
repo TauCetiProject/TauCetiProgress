@@ -681,9 +681,10 @@ exactly once, as `{"kind", "ref", "supports"}` with `supports` true, false or nu
 `absent_at_revision`) and `reason`
 (the record's rules: at most 1,200 characters, no heading or HTML comment). `confirms` needs one
 piece of evidence that supports completion, names at least one declaration, none that is `sorried`,
-and at least one of the evidence's own that is `present`, a TauCeti declaration whose statement the
-prompt showed; an answer resting on context or `unchecked` Mathlib declarations alone is refused, and
-the prompt asks for
+and at least one of a piece judged `true` that is `present`, a TauCeti declaration whose statement the
+prompt showed; an answer resting on declarations of pieces judged `false`, context or `unchecked`
+Mathlib declarations alone is refused. When Mathlib alone appears to establish the section, the prompt
+asks for
 `not-assessed` with a reason saying the mathematics appears to be in Mathlib: unchecked statements
 establish no missing requirement, which `incomplete` is reserved for.
 `rejects` and `incomplete` give every piece `false`; `not-assessed` gives every piece `null`.

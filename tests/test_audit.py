@@ -1477,6 +1477,36 @@ def test_a_mixed_confirmation_also_rejects_the_rest():
         assert len(gate(w)["records"]) == 2
 
 
+def test_a_confirmation_rests_on_the_evidence_it_confirms():
+    needle = "at least one TauCeti declaration of the evidence it judges true"
+    with tempfile.TemporaryDirectory() as tmp:
+        w = World(tmp)
+        evidence_file(w.evidence, marker=WRITER)
+        w.ready()
+        # `alpha` is the rejected credit's alone; #102, judged true, declares only the sorried `beta`.
+        rc, out, err = apply(w, answer_obj(evidence=judged(False, True)))
+        assert rc == 1 and needle in out + err, (rc, out, err)
+        assert not (pathlib.Path(w.roadmap) / f"TauCetiRoadmap/{AREA}/ASSESSMENTS.md").exists()
+        # A declaration that both pieces give is also the confirmed one's.
+        evidence_file(w.evidence, marker=WRITER, marker_ref="101")
+        w.ready()
+        rc, out, err = apply(w, answer_obj(evidence=[
+            judged(False, True)[0], {"kind": "marker", "ref": "101", "supports": True}]))
+        assert rc == 0, (out, err)
+    with tempfile.TemporaryDirectory() as tmp:
+        w = cite_markers(section_world(tmp, "### 1.1 S\n\nProve `two_target`."), "105", "106").ready()
+        evidence = [{"kind": "marker", "ref": "105", "supports": False}, *ONE_PIECE]
+        for names in (["TauCeti.other"], ["TauCeti.oneMain"], ["TauCeti.other", "TauCeti.oneMain"]):
+            refusal(w, answer_obj(evidence=evidence, declarations=names), needle)
+        # The confirmed piece and the context establish the section together.
+        rc, out, err = apply(w, answer_obj(evidence=evidence, declarations=["TauCeti.lastMain", "TauCeti.oneMain"]))
+        assert rc == 0, (out, err)
+        (confirm, _), (reject, _) = records(w)
+        assert (confirm["verdict"], confirm["evidence"]) == ("confirms", [{"kind": "marker", "ref": "106"}])
+        assert (reject["verdict"], reject["evidence"]) == ("rejects", [{"kind": "marker", "ref": "105"}])
+        assert [d["name"] for d in confirm["declarations"]] == ["TauCeti.lastMain", "TauCeti.oneMain"]
+
+
 def test_an_archived_roadmap_is_assessed_in_its_own_directory():
     with tempfile.TemporaryDirectory() as tmp:
         w = World(tmp, archived=True)

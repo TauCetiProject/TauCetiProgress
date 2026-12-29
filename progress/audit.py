@@ -1306,9 +1306,12 @@ def check_answer(plan, facts, text):
         sorried = [d["name"] for d in relied if d.get("sorried")]
         if sorried:
             _refuse(f"a confirms verdict relies on sorried declaration(s): {', '.join(sorried)}")
-        if not any(d["status"] == "present" and d["evidence"] for d in relied):
-            _refuse("a confirms verdict relies on at least one TauCeti declaration of the evidence whose statement "
-                    "is given; context and Mathlib declarations alone cannot confirm (answer not-assessed)")
+        # `records_for` moves the evidence judged false to a rejects record, so its declarations alone
+        # would leave the confirms record resting on nothing of its own.
+        if not any(d["status"] == "present" and any(seen.get(k) is True for k in d["evidence"]) for d in relied):
+            _refuse("a confirms verdict relies on at least one TauCeti declaration of the evidence it judges true, "
+                    "its statement given; declarations of evidence judged false, context and Mathlib declarations "
+                    "alone cannot confirm (answer not-assessed)")
     try:
         assessments.check_reason(answer["reason"])
     except files.FormatError as exc:
