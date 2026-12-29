@@ -231,6 +231,11 @@ def _first_sentence(flat):
     return (flat[: m.end()] if m else flat).strip()
 
 
+def first_sentence(doc):
+    """The first sentence of a docstring on one line, within `MAX_DOC_CHARS`."""
+    return _first_sentence(" ".join(doc.split()))[:MAX_DOC_CHARS]
+
+
 def pr_commits(repo_dir, from_sha, to_sha, numbers, carried=None, **history):
     """The first-parent merge commits attributed to a selected set of PRs.
 
@@ -395,7 +400,7 @@ def collect(repo_dir, from_sha, to_sha, pr_numbers=None, docs=None, documentatio
                 "kind": info["kind"],
                 "url": info["url"],
                 "file": path,
-                "doc": _first_sentence(" ".join(info["doc"].split()))[:MAX_DOC_CHARS],
+                "doc": first_sentence(info["doc"]),
                 "pr": number,
                 # Every line written in this window means the declaration is new here; only some
                 # means it existed already and was revised.
