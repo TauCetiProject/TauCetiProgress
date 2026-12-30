@@ -333,6 +333,7 @@ def test_plan_refuses_material_that_does_not_hash_to_its_fingerprint():
             (material(w.roadmap_commit, parts=tampered_part), "parts disagree with its text (first at 'opening')"),
             (material(w.roadmap_commit, parts=PARTS[:-1]), "parts disagree"),
             (material(w.roadmap_commit, fp_shown=FP_FULL[:11]), "fp_shown"),
+            (material(w.roadmap_commit, fp_rule=3), "this audit reads rules 1 and 2"),
             (material(w.roadmap_commit, fp=FP), "not a full fingerprint"),
             (material(None), "names no roadmap commit"),
             (material(w.roadmap_commit, roadmap={"id": AREA, "path": f"Completed/{AREA}", "archived": True}),
@@ -369,7 +370,9 @@ def test_a_credit_at_another_text_is_planned_with_its_fingerprint():
             assert credit["recorded_fp"] == recorded, credit
             shown = (f"fp {recorded['fp_rule']}:{recorded['fp']}" if recorded["fp"]
                      else "a fingerprint not recorded in a readable form")
-            assert ("This credit was recorded against an earlier text of this section "
+            against = ("under another fingerprint rule, which does not say whether the text was this one"
+                       if recorded["fp_rule"] == 2 else "against an earlier text of this section")
+            assert (f"This credit was recorded {against} "
                     f"({shown}); judge it against the text given here.") in render(w)
 
 
@@ -383,6 +386,62 @@ def test_a_marker_for_another_text_is_kept_and_labelled():
         (marker,) = w.load("plan")["evidence"]
         assert marker["markers"][0]["same_text"] is False
         assert "written against another text" in render(w)
+
+
+def rule_2(commit, **over):
+    """The section's material under rule 2, `(material, fp, context digest)`, hashed here on its own."""
+    c = SECTION["context"]
+    pieces = [("rule", "2"), ("text", SECTION["text"])] + [(f"lean {x['name']}", x["signature"]) for x in SECTION["lean"]]
+    fp = sha("\n\x1e\n".join(p for _, p in pieces))
+    digest = sha(c["opening"])[:12] + "/" + sha(c["layer_introduction"] + "\n\n" + c["dependencies"])[:12]
+    fields = dict(fp=fp, fp_shown=fp[:12], fp_rule=2, context_shown=digest,
+                  parts=[{"label": l, "sha256": sha(p)} for l, p in pieces])
+    return material(commit, **{**fields, **over}), fp, digest
+
+
+def test_rule_2_material_records_the_context_and_does_not_hash_it():
+    with tempfile.TemporaryDirectory() as tmp:
+        w = World(tmp)
+        data, fp, digest = rule_2(w.roadmap_commit)
+        w.material.write_text(json.dumps(data))
+        w.ready()
+        assert w.load("plan")["fp"] == fp
+        prompt = render(w)
+        assert "recorded under another fingerprint rule, which does not say whether the text was this one" in prompt
+        assert "earlier text" not in prompt and "another text" not in prompt
+        rc, out, err = apply(w, answer_obj())
+        assert rc == 0, (out, err)
+        assert {(r["fp_rule"], r["fp"], r["context"]) for r, _ in records(w)} == {(2, fp[:12], digest)}
+        for over in ({"context": dict(SECTION["context"], opening="Edited.")}, {"context_shown": None}):
+            w.material.write_text(json.dumps(rule_2(w.roadmap_commit, **over)[0]))
+            rc, out, err = w.make_plan()
+            assert rc == 1 and "is not the digest of its context" in err, err
+
+
+def test_rule_2_compares_only_markers_that_name_rule_2():
+    with tempfile.TemporaryDirectory() as tmp:
+        w = World(tmp)
+        data, fp, _ = rule_2(w.roadmap_commit)
+        basis = {True: "written against this text", False: "written against another text",
+                 None: "which text it was written against is not known"}
+
+        def shown(section, marker_fp, rule):
+            fields = {"focus": AREA, "id": KEY, "fp": marker_fp, **({"fp_rule": rule} if rule else {})}
+            evidence_file(w.evidence, body=f"<!--tauceti-target:v1 {json.dumps(fields)}-->")
+            w.material.write_text(json.dumps(section))
+            prompt = render(w.ready())
+            [same] = [m["same_text"] for i in w.load("plan")["evidence"] for m in i.get("markers") or []]
+            assert f"Its target marker for this section: fp {marker_fp}, {basis[same]}." in prompt
+            assert [t for t in basis.values() if t in prompt] == [basis[same]]
+            return same
+
+        # A list without a `fingerprint-rule` line gives markers an `fp` and no `fp_rule`. `FP` and `fp` are
+        # rule 1 and rule 2 of one text.
+        for marker_fp, rule, same in ((FP, None, None), (fp[:12], None, None), ("0" * 12, None, None),
+                                      (FP, 1, None), (fp[:12], 2, True), ("0" * 12, 2, False)):
+            assert shown(data, marker_fp, rule) is same, (marker_fp, rule)
+        for marker_fp, same in ((FP, True), ("0" * 12, False)):
+            assert shown(material(w.roadmap_commit), marker_fp, None) is same, marker_fp
 
 
 def test_plan_from_the_command_line_alone():
@@ -1267,7 +1326,7 @@ def test_the_queue_reason_and_an_unrecorded_fingerprint_are_explained():
         body = MARKER_BODY.replace(f'"fp": "{FP}", ', "")
         evidence_file(w.evidence, body=body)
         assert "fp not recorded, which text it was written against is not known" in render(w.ready())
-        assert "older markers have none; judge the pull request against the text given here" in render(w)
+        assert "older markers have none or one of another rule; judge the pull request against the text given here" in render(w)
 
 
 # --- check ---------------------------------------------------------------------------------------

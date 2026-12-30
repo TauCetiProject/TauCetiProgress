@@ -396,12 +396,13 @@ An append-only record of assessments of the PowerSeries roadmap's sections, olde
 The reason, at most 1,200 characters of plain text.
 ```
 
-**Record keys**, all required and no others:
+**Record keys**, all required except `context`, and no others:
 
 | Key | Value |
 | --- | --- |
 | `section` | `{"focus", "id"}`, the section's key as target markers and credits name it; `focus` is this file's roadmap |
 | `fp`, `fp_rule` | the section's fingerprint (12 to 64 hex digits) and the number of the rule that computed it |
+| `context` | from `fp_rule` 2, whose `fp` leaves it out: the digest of the text the section inherits, `<12 hex digits>/<12 hex digits>` for its roadmap's opening and its layer's text. A reader compares it with the section's present one to see that shared text was edited since; it decides nothing about the evidence |
 | `roadmap_commit` | the roadmap repository commit whose section text was judged |
 | `revision` | R, the content repository commit judged against |
 | `mathlib` | the Mathlib commit R pins in its `lake-manifest.json` |
@@ -510,10 +511,11 @@ audit statements [--out PATH]                            (the current statements
 
 **`plan`** reads the section's `tauceti-section-material/v1` file (the roadmap repository's
 `gen_goals.py --material KEY` prints it: the section's text, the text it inherits, its `needs`, the
-`Suggested.lean` signatures it names, `fp`, `fp_shown`, `fp_rule`, `parts` and `roadmap_commit`) and
+`Suggested.lean` signatures it names, `fp`, `fp_shown`, `fp_rule`, `context_shown`, `parts` and `roadmap_commit`) and
 checks it before using it: `fp` must be the SHA-256 of the pieces the roadmap repository's
-`goals/README.md` lists (rule, opening, layer, text, each signature), recomputed from the file
-itself; `fp_shown` its first 12 digits; each `parts` entry the hash of its piece; and
+`goals/README.md` lists (rule, text, each signature; under rule 1 also opening and layer, before
+the text), recomputed from the file itself; `fp_shown` its first 12 digits; `context_shown`, which
+only rule 2 needs, the digest of opening and layer; each `parts` entry the hash of its piece; and
 `roadmap_commit` a commit, not null. `section.focus` is the roadmap's area, `Completed/<Area>` for
 an archived one, and must agree with `roadmap.archived`; `roadmap.path` is the roadmap's own
 directory, `TauCetiRoadmap/<Area>` (or `Completed/<Area>`) or one nested under it, as
@@ -574,10 +576,13 @@ credit of the section audited, at any fingerprint, which is what the gate accept
 at another fingerprint than the material's `fp_shown` (an earlier text of the section, such as a
 credit queued because the text was strengthened) is planned with that fingerprint as
 `recorded_fp`, `{"fp_rule", "fp"}`, and the prompt says beside it, in one line, that it was
-recorded against an earlier text and is to be judged against the text given; `check` and `apply` do
+recorded against an earlier text, or under another fingerprint rule, and is to be judged against the
+text given; `check` and `apply` do
 not read it, and the record's `fp` is the material's. A marker's `body`, when given, must
 carry a `tauceti-target:v1` marker for the section; its `fp`, if any, says whether it was written
-against the text audited, which the prompt reports and nothing requires.
+against the text audited, which the prompt reports and nothing requires. When that `fp` is of another
+rule than the material's, or the material is of rule 2 and the marker has no `fp_rule`, the prompt says that
+the text it was written against is not known.
 
 A credit given as `credit:<record id>` alone is refused: `plan` reads the network only for the
 documentation, so a credit's record comes from the evidence file. A marker given alone is planned
@@ -600,7 +605,7 @@ An entry may name a credit recorded at an earlier fingerprint of the section (a 
 
 The fingerprint has two forms. Lists, credits (their `fp` and the `<fp>` of their ref) and target
 markers carry `fp_shown`, the first 12 digits, and so does the assessment record's `fp`. The full
-`fp` is kept in the plan, and a marker matches when the full one starts with its `fp`. Records,
+`fp` is kept in the plan, and a marker of the same rule matches when the full one starts with its `fp`. Records,
 credits and markers name the area without `Completed/`. `author` is the pull request's author and
 a credit's is its record's `author`; an author that is not given is not read, and a record listing
 that evidence has `independent: false`.

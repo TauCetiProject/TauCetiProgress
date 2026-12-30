@@ -88,16 +88,29 @@ def load_json(path, what):
 
 FP_SHOWN = 12
 FP_SEP = "\n\x1e\n"
+FP_RULES = (1, 2)
+
+
+def context_pieces(material):
+    """`[(label, piece)]`, the text the section inherits from its roadmap and its layer."""
+    c = material["context"]
+    layer = c["layer_introduction"] + ("\n\n" + c["dependencies"] if c["dependencies"] else "")
+    return [("opening", c["opening"]), ("layer", layer)]
 
 
 def material_pieces(material):
     """`[(label, piece)]`, the strings the section fingerprint hashes in order, as the roadmap
-    repository's `goals/README.md` defines them for rule 1."""
-    c = material["context"]
-    layer = c["layer_introduction"] + ("\n\n" + c["dependencies"] if c["dependencies"] else "")
-    return ([("rule", str(material["fp_rule"])), ("opening", c["opening"]), ("layer", layer),
-             ("text", material["text"])]
+    repository's `goals/README.md` defines them; only rule 1 hashes the text a section inherits."""
+    rule = material["fp_rule"]
+    return ([("rule", str(rule)), *(context_pieces(material) if rule == 1 else ()), ("text", material["text"])]
             + [(f"lean {x['name']}", x["signature"]) for x in material["lean"]])
+
+
+def material_context(material):
+    """The context digest that goes beside a rule 2 fingerprint: the first `FP_SHOWN` digits of the
+    SHA-256 of each inherited piece, joined by `/`."""
+    return "/".join(hashlib.sha256(piece.encode("utf-8")).hexdigest()[:FP_SHOWN]
+                    for _, piece in context_pieces(material))
 
 
 def material_fingerprint(material):
@@ -145,8 +158,9 @@ def read_material(data, key):
         _fail("the material's roadmap_commit is not a full commit id")
     if not _sha(data.get("fp"), 64):
         _fail("the material's fp is not a full fingerprint (64 hex digits)")
-    if type(data.get("fp_rule")) is not int or data["fp_rule"] != 1:
-        _fail(f"the material's fp_rule is {data.get('fp_rule')!r}; this audit reads rule 1")
+    if type(data.get("fp_rule")) is not int or data["fp_rule"] not in FP_RULES:
+        _fail(f"the material's fp_rule is {data.get('fp_rule')!r}; this audit reads rules "
+              f"{' and '.join(map(str, FP_RULES))}")
     for field in ("title", "text"):
         if not isinstance(data.get(field), str) or not data[field].strip():
             _fail(f"the material has no {field}")
@@ -176,6 +190,9 @@ def read_material(data, key):
                     if not isinstance(data.get("parts"), list) or i >= len(data["parts"])
                     or data["parts"][i] != w), "count")
         _fail(f"the material's parts disagree with its text (first at {bad!r})")
+    if data["fp_rule"] != 1 and data.get("context_shown") != material_context(data):
+        _fail(f"the material's context_shown {data.get('context_shown')!r} is not the digest of its context "
+              f"({material_context(data)})")
     return data
 
 
@@ -230,7 +247,7 @@ def target_markers(body):
             continue
         if isinstance(data, dict) and isinstance(data.get("focus"), str) and isinstance(data.get("id"), str):
             found.append({"focus": data["focus"], "id": data["id"], "fp": data.get("fp"),
-                          "partial": data.get("partial") is True})
+                          "fp_rule": data.get("fp_rule"), "partial": data.get("partial") is True})
     return found
 
 
@@ -293,7 +310,11 @@ def _marker_item(ref, detail, material):
                   "assessment can cite only a pull request marked for its section")
         for m in markers:
             fp = m["fp"]
+            # Fingerprints of two rules never compare, whichever text each was taken from. A marker that
+            # names no rule is taken to be of rule 1, so under rule 2 its text is not known.
+            rule = 1 if m["fp_rule"] is None else m["fp_rule"]
             m["same_text"] = (None if not isinstance(fp, str) or len(fp) < FP_SHOWN
+                              or rule != material["fp_rule"]
                               else material["fp"].startswith(fp))
     author = detail.get("author")
     title = detail.get("title")
@@ -374,10 +395,14 @@ QUEUE_REASONS = {
                           "compared it with the whole section"),
     "unknown-basis-marker": ("a pull request written for the section landed, and its marker does not record which "
                              "text of the section it was written against"),
+    "unconverted-record": ("the evidence was recorded under another fingerprint rule, and nothing says whether the "
+                           "text it was recorded against is the present one"),
     "new-material": "the evidence includes material that landed after an assessment found the section incomplete",
     "spec-changed": "the evidence was judged against an earlier text of the section",
     "declaration-changed": "a declaration an earlier assessment relied on was changed or removed",
     "confirmed-credit": "a reviewer confirmed a credit, and no assessment has checked it yet",
+    "context-changed": ("the section's own text is as it was when the evidence was judged, and the text it inherits, "
+                        "its roadmap's opening or its layer's introduction, was edited since"),
 }
 _QUEUE_KEYS = {"key", "fp", "fp_rule", "reason", "evidence"}
 _REASON_RE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
@@ -982,8 +1007,11 @@ def _evidence_section(plan, facts):
             if earlier:
                 shown = (f"fp {earlier['fp_rule']}:{earlier['fp']}" if earlier["fp_rule"] is not None
                          and earlier["fp"] else "a fingerprint not recorded in a readable form")
-                parts.append(f"This credit was recorded against an earlier text of this section ({shown}); "
-                             "judge it against the text given here.")
+                other = earlier["fp_rule"] is not None and earlier["fp_rule"] != plan["fp_rule"]
+                parts.append(("This credit was recorded under another fingerprint rule, which does not say whether "
+                              "the text was this one" if other else
+                              "This credit was recorded against an earlier text of this section")
+                             + f" ({shown}); judge it against the text given here.")
         else:
             label = pull_label(assessments.marker_pull(item["ref"]))
             parts.append(f"### Pull request {label} (kind `marker`, ref `{item['ref']}`)")
@@ -996,7 +1024,7 @@ def _evidence_section(plan, facts):
                 parts.append(f"Its target marker for this section: {flags}.")
                 if any(m.get("same_text") is None for m in item["markers"]):
                     parts.append("A marker's fp is the fingerprint of the section text its author worked from, and "
-                                 "older markers have none; judge the pull request against the text given here.")
+                                 "older markers have none or one of another rule; judge the pull request against the text given here.")
         for pull in row["pulls"]:
             if pull["status"] == "not-landed":
                 parts.append(f"- Pull request {pull_label(pull['number'])}: not landed on this revision's history.")
@@ -1353,7 +1381,8 @@ def records_for(plan, checked, auditor, at):
             focus=plan["area"], slug=plan["section"]["id"], fp=plan["fp_shown"],
             fp_rule=plan["fp_rule"], roadmap_commit=plan["roadmap_commit"], revision=plan["revision"],
             mathlib=plan["mathlib"], verdict=v, auditor=auditor, at=at, reason=checked["reason"],
-            evidence=evidence, independent=independent, declarations=declarations)
+            evidence=evidence, independent=independent, declarations=declarations,
+            context=plan["material"].get("context_shown") if plan["fp_rule"] != 1 else None)
         out.append((record, checked["reason"]))
     return out
 
