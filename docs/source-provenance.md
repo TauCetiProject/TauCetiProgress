@@ -156,7 +156,7 @@ commit belongs to the intended protected policy history: a full SHA fixes bytes,
 but GitHub can also serve objects from other forks in the repository network.
 Dependencies and validation run in a job-private virtual environment. A separate
 configured `tools_ref` is used only for configuration loading; its snapshot must
-be readable by the validator's pinned Tools version (currently 2177f5f). Defaults
+be readable by the validator's pinned Tools version (currently d8e2e8c). Defaults
 use an empty policy and need no extra checkout. This supports large migration
 tables without putting their JSON into a process environment variable.
 

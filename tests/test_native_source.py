@@ -209,6 +209,12 @@ class NativePlanning(unittest.TestCase):
         self.assertEqual(len(requests), 1)
         self.assertTrue(all(parse_qs(urlsplit(path).query)["labels"] == ["1"] for path in requests))
 
+    def test_a_long_roadmap_name_is_read_by_its_shortened_label(self):
+        area, label = "AbelianAndTauberianTheoremsForLaplaceIntegrals", "roadmap/AbelianAndTauberianTheoremsForLap-6d02d0c2"
+        self.label_ids = {label: 1}
+        self.closed = [{**self.row(7), "labels": [{"name": label}]}]
+        self.assertEqual(self.content.labelled_histories([area]), {area: {7: None}})
+
     def test_large_label_union_is_batched_and_shared_pr_is_deduplicated(self):
         areas = [f"Area{n}" for n in range(52)]
         self.label_ids = {"roadmap/" + area: n + 1 for n, area in enumerate(areas)}
