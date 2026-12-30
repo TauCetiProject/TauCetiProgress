@@ -12,6 +12,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
+from tauceti_tools.roadmap_labels import area_label
+
 from progress import apply, commit_attribution, docs, files, gh, plan, window
 from progress.provenance import COMMIT_SOURCES_ENV, ProvenanceError, PullSource, commit_sources
 
@@ -21,6 +23,8 @@ collect = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(collect)
 
 SOURCE = "forgejo:https://forge.example/team/Math@7"
+# Longer than a GitHub label can hold, so its label is a shortened, hashed one.
+LONG = "AbelianAndTauberianTheoremsForLaplaceIntegrals"
 
 
 # A native source binding whose content repository has ID 8.
@@ -235,6 +239,20 @@ class CommitAttribution(unittest.TestCase):
                 self.assertEqual(asked, [6, 8])
                 # A roadmap with a cursor and no labelled pull request at all is still planned.
                 self.assertEqual(self.plan({}, "Surfaces")["prs"], [6])
+
+    def test_a_roadmap_whose_label_is_shortened_keeps_its_pull_requests(self):
+        (self.roadmap / "TauCetiRoadmap" / LONG).mkdir()
+        (self.roadmap / "TauCetiRoadmap" / LONG / "README.md").write_text(f"# {LONG}\n")
+        first = self.commit(forgejo(31, LONG), ["TauCeti/A.lean"])
+        got = self.plan({}, LONG)
+        self.assertEqual((got["prs"], got["from_sha"]), ([key(31)], self.initial))
+        self.report(LONG, first)
+        for number in (6, 7, 8):
+            self.commit(f"feat: work (#{number})\n\nRoadmap: {LONG}", [f"TauCeti/N{number}.lean"])
+        # #7 carries the roadmap's own label, #8 another one.
+        labels = {6: [], 7: [area_label(LONG)], 8: ["roadmap/Curves"]}
+        with patch.object(gh, "roadmap_labels", lambda numbers: {number: labels[number] for number in numbers}):
+            self.assertEqual(self.plan({}, LONG)["prs"], [7, 6])
 
     def test_unlabelled_pull_requests_do_not_place_a_first_window(self):
         self.unlabelled_history()

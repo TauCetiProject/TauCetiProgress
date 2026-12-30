@@ -246,6 +246,17 @@ class BorsTests(unittest.TestCase):
             with self.assertRaises(gh.GhError):
                 gh.closed_prs_for_areas(["PDE", "Algebra"])
 
+    def test_a_long_roadmap_name_is_read_by_its_shortened_label(self):
+        area, label = "AbelianAndTauberianTheoremsForLaplaceIntegrals", "roadmap/AbelianAndTauberianTheoremsForLap-6d02d0c2"
+        page = {"nodes": [self.rows[1]], "pageInfo": {"hasNextPage": False, "endCursor": None}}
+        single = json.dumps([{"data": {"repository": {"pullRequests": page}}}])
+        batch = json.dumps({"data": {"repository": {"q0": page, "q1": page}}})
+        with patch.object(gh, "gh", side_effect=[single, batch]) as network:
+            self.assertEqual(gh.closed_prs_for_area(area), {101: None})
+            self.assertEqual(gh.closed_prs_for_areas([area, "PDE"]), {area: {101: None}, "PDE": {101: None}})
+        self.assertIn(f"label[]={label}", network.call_args_list[0].args[0])
+        self.assertIn(f"label0[]={label}", network.call_args_list[1].args[0])
+
     def test_current_cursor_needs_no_label_history_query(self):
         (self.area / "PROGRESS.md").write_text(
             files.new_progress_file("PDE") + files.render_section(

@@ -12,6 +12,7 @@ from urllib.parse import quote, urlencode
 from tauceti_tools.ci_candidate import RepositoryIdentity
 from tauceti_tools.forge import Forge, ForgeError, Incomplete, RepositoryRef
 from tauceti_tools.forge_read import project, pull_record
+from tauceti_tools.roadmap_labels import area_label
 from tauceti_tools.source_identity import SourceActor
 
 
@@ -114,7 +115,7 @@ class NativeRepository:
         histories = {area: {} for area in dict.fromkeys(areas)}
         if not histories:
             return histories
-        labels = {("roadmap/" + area).casefold(): area for area in histories}
+        labels = {area_label(area).casefold(): area for area in histories}
         if len(labels) != len(histories):
             raise ValueError("roadmap areas have ambiguous case-insensitive labels")
         label_ids = self._area_label_ids(labels)

@@ -16,10 +16,11 @@ import os
 import re
 import subprocess
 
+from tauceti_tools.roadmap_labels import area_label, label_areas
+
 from . import git_history, window
 from .provenance import ProvenanceError, PullSource, commit_source, commit_sources
 
-LABEL_PREFIX = "roadmap/"
 CHUNK = 500
 MAX_CACHED = 100_000
 # Longest run of consecutive commits one queued pull request is read across at a range boundary.
@@ -140,7 +141,8 @@ class Attribution:
         pull requests, None for a number that is not one; without it `unlabelled` finds nothing."""
         try:
             self.enabled = bool(commit_sources())
-        except ProvenanceError as error:
+            self._area_named = label_areas(areas)
+        except ValueError as error:
             raise window.GitError(str(error)) from None
         self.repo_dir, self.areas, self.tip = repo_dir, set(areas), tip
         self.history = dict(history or {})
@@ -184,7 +186,7 @@ class Attribution:
         if unknown:
             found = self._roadmap_labels(unknown)
             self._labels.update({key: found[key] for key in unknown})
-        own = (LABEL_PREFIX + area).casefold()
+        own = area_label(area).casefold()
         return {key: None for key in named
                 if self._labels[key] is not None and all(name.casefold() == own for name in self._labels[key])}
 
@@ -222,9 +224,7 @@ class Attribution:
                 # The labeller trips on some malformed markers (a `focus` that is not a string).
                 # Such a description names no roadmap; it must not end the round for the others.
                 labels = set()
-            label = labels.pop() if len(labels) == 1 else ""
-            area = label[len(LABEL_PREFIX):] if label.startswith(LABEL_PREFIX) else None
-            self._area_of[key, tuple(shas)] = area if area in self.areas else None
+            self._area_of[key, tuple(shas)] = self._area_named.get(labels.pop()) if len(labels) == 1 else None
         return {key: self._area_of[key, tuple(shas)] for key, shas in groups.items()}
 
     def _before(self, start):

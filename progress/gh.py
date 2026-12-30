@@ -21,6 +21,8 @@ import subprocess
 import time
 from pathlib import Path
 
+from tauceti_tools.roadmap_labels import area_label, label_areas
+
 ROADMAP_REPO = os.environ.get("TAUCETI_ROADMAP_REPO", "TauCetiProject/TauCetiRoadmap")
 CODE_REPO = os.environ.get("TAUCETI_REPO", "TauCetiProject/TauCeti")
 
@@ -256,7 +258,7 @@ def closed_prs_for_area(area, repo=CODE_REPO):
     out = gh([
         "api", "graphql", "--paginate", "--slurp", "-f", f"query={query}",
         "-f", f"owner={owner}", "-f", f"name={name}",
-        "-f", f"label[]={ROADMAP_LABEL_PREFIX}{area}",
+        "-f", f"label[]={area_label(area)}",
     ])
     try:
         pages = json.loads(out)
@@ -301,7 +303,7 @@ def closed_prs_for_areas(areas, repo=CODE_REPO):
                     "states:[CLOSED,MERGED],orderBy:{field:CREATED_AT,direction:DESC})"
                     "{nodes{number mergedAt mergeCommit{oid}} pageInfo{hasNextPage endCursor}}"
                 )
-                args += ["-f", f"label{i}[]={ROADMAP_LABEL_PREFIX}{area}"]
+                args += ["-f", f"label{i}[]={area_label(area)}"]
                 if i in cursors:
                     args += ["-f", f"cursor{i}={cursors[i]}"]
             query = "query(" + ",".join(declarations) + "){repository(owner:$owner,name:$name){" + " ".join(selections) + "}}"
@@ -377,8 +379,8 @@ class _LabelReader:
         closed = closed_prs_since(since, repo=self.repo, limit=LABEL_CACHE_SEARCH_LIMIT)
         if len(closed) >= LABEL_CACHE_SEARCH_LIMIT:
             raise ValueError("more closed than one search returns")
-        prefix = ROADMAP_LABEL_PREFIX
-        return {number: ({label[len(prefix):] for label in labels if label.startswith(prefix)}, sha)
+        named = label_areas(areas)
+        return {number: ({named[label] for label in labels if label in named}, sha)
                 for number, (labels, sha) in closed.items()}
 
 

@@ -444,6 +444,13 @@ def test_a_later_run_asks_only_for_what_closed_since():
     assert hub.full == [["C"]] and hub.searches[1] == later - gh.LABEL_CACHE_MARGIN
 
 
+def test_a_shortened_label_is_filed_under_its_roadmap():
+    path, area = cache_file(), "AbelianAndTauberianTheoremsForLaplaceIntegrals"
+    GitHub({area: {1: None}}).read(path, [area])
+    hub = GitHub({}, closed={7: (["roadmap/AbelianAndTauberianTheoremsForLap-6d02d0c2"], None)})
+    assert hub.read(path, [area], now=NOW + datetime.timedelta(hours=1)) == {area: {7: None, 1: None}}
+
+
 def test_a_full_search_a_day_old_file_and_an_unreadable_one_start_over():
     path = cache_file()
     GitHub({"A": {1: None}}).read(path, ["A"])
