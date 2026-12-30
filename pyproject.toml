@@ -7,7 +7,7 @@ requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
 # TauCetiTools supplies the shared configuration. Provider access still uses git/gh
 # and the standard library.
-dependencies = ["tauceti-tools @ git+https://github.com/TauCetiProject/TauCetiTools@2177f5f0362dadd878c3892c8398c5efac86da16"]
+dependencies = ["tauceti-tools @ git+https://github.com/TauCetiProject/TauCetiTools@d8e2e8c833a88271855fcdceaff1cb068061d17a"]
 
 [project.scripts]
 tauceti-progress = "progress.cli:main"
