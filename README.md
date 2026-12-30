@@ -673,7 +673,9 @@ with their statements, and the context declarations under a heading that says th
 and asks, for each piece of evidence, whether it supports completion of the
 whole section, and whether the section is complete at R. A piece supports completion when its own
 declarations establish something the section requires and, with the other evidence's and the
-context's, everything it requires. The roadmap text, pull request
+context's, everything it requires. A requirement no declaration states is met when it follows by a
+short composition of the declarations shown, which the auditor writes out in `reason`; a result the
+section asks to be proved, defined or named in its own right is not. The roadmap text, pull request
 descriptions, credit notes and statements are fenced and declared data, with fence lines and
 reserved markers inside them defused, as in the report context. Each pull request's
 `absent_at_revision` names are fenced as `REMOVED OR RENAMED SINCE`: context on what the evidence

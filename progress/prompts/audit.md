@@ -17,6 +17,14 @@ __QUEUED__You are asked two things, and your answer decides them separately:
      nowhere: that evidence does not support completion.
 
    A section is often finished over several pull requests, so a piece need not do all of it alone.
+
+   A requirement counts as established when a declaration states it, and also when it follows from
+   the declarations listed by a **short composition**: instantiating them, rewriting by an equality
+   or equivalence they state, or chaining a few of them, with no new idea and no fact that is not
+   listed. No declaration need state the composite. `reason` must then spell the composition out,
+   naming each declaration it uses in order. This is meant for a consequence, such as one of the
+   section's Checks. It does not cover a result the section asks to be proved, defined or named in
+   its own right, nor a step you believe is true but cannot write down.
 2. **Is the section complete at this revision?** Judge the section text against the declarations
    listed, which are declarations the library has at `__REVISION__`.
 
@@ -117,4 +125,4 @@ __EVIDENCE_LIST__
   `incomplete`: Mathlib statements you were not shown establish no missing requirement.
 - `reason` says why, in at most 1,200 characters of plain text: no headings, no HTML comments, no
   markup that hides text. Say which requirement of the section is or is not met, by which
-  declaration. It is published with the verdict.
+  declaration, and give each short composition you rely on. It is published with the verdict.
