@@ -310,9 +310,11 @@ def _marker_item(ref, detail, material):
                   "assessment can cite only a pull request marked for its section")
         for m in markers:
             fp = m["fp"]
-            # Fingerprints of two rules never compare, whichever text each was taken from.
+            # Fingerprints of two rules never compare, whichever text each was taken from. A marker that
+            # names no rule is taken to be of rule 1, so under rule 2 its text is not known.
+            rule = 1 if m["fp_rule"] is None else m["fp_rule"]
             m["same_text"] = (None if not isinstance(fp, str) or len(fp) < FP_SHOWN
-                              or m["fp_rule"] not in (None, material["fp_rule"])
+                              or rule != material["fp_rule"]
                               else material["fp"].startswith(fp))
     author = detail.get("author")
     title = detail.get("title")

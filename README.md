@@ -580,7 +580,9 @@ recorded against an earlier text, or under another fingerprint rule, and is to b
 text given; `check` and `apply` do
 not read it, and the record's `fp` is the material's. A marker's `body`, when given, must
 carry a `tauceti-target:v1` marker for the section; its `fp`, if any, says whether it was written
-against the text audited, which the prompt reports and nothing requires.
+against the text audited, which the prompt reports and nothing requires. When that `fp` is of another
+rule than the material's, or the material is of rule 2 and the marker has no `fp_rule`, the prompt says that
+the text it was written against is not known.
 
 A credit given as `credit:<record id>` alone is refused: `plan` reads the network only for the
 documentation, so a credit's record comes from the evidence file. A marker given alone is planned
@@ -603,7 +605,7 @@ An entry may name a credit recorded at an earlier fingerprint of the section (a 
 
 The fingerprint has two forms. Lists, credits (their `fp` and the `<fp>` of their ref) and target
 markers carry `fp_shown`, the first 12 digits, and so does the assessment record's `fp`. The full
-`fp` is kept in the plan, and a marker matches when the full one starts with its `fp`. Records,
+`fp` is kept in the plan, and a marker of the same rule matches when the full one starts with its `fp`. Records,
 credits and markers name the area without `Completed/`. `author` is the pull request's author and
 a credit's is its record's `author`; an author that is not given is not read, and a record listing
 that evidence has `independent: false`.

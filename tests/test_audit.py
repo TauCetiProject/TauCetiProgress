@@ -408,7 +408,7 @@ def test_rule_2_material_records_the_context_and_does_not_hash_it():
         assert w.load("plan")["fp"] == fp
         prompt = render(w)
         assert "recorded under another fingerprint rule, which does not say whether the text was this one" in prompt
-        assert "earlier text" not in prompt
+        assert "earlier text" not in prompt and "another text" not in prompt
         rc, out, err = apply(w, answer_obj())
         assert rc == 0, (out, err)
         assert {(r["fp_rule"], r["fp"], r["context"]) for r, _ in records(w)} == {(2, fp[:12], digest)}
@@ -416,6 +416,32 @@ def test_rule_2_material_records_the_context_and_does_not_hash_it():
             w.material.write_text(json.dumps(rule_2(w.roadmap_commit, **over)[0]))
             rc, out, err = w.make_plan()
             assert rc == 1 and "is not the digest of its context" in err, err
+
+
+def test_rule_2_compares_only_markers_that_name_rule_2():
+    with tempfile.TemporaryDirectory() as tmp:
+        w = World(tmp)
+        data, fp, _ = rule_2(w.roadmap_commit)
+        basis = {True: "written against this text", False: "written against another text",
+                 None: "which text it was written against is not known"}
+
+        def shown(section, marker_fp, rule):
+            fields = {"focus": AREA, "id": KEY, "fp": marker_fp, **({"fp_rule": rule} if rule else {})}
+            evidence_file(w.evidence, body=f"<!--tauceti-target:v1 {json.dumps(fields)}-->")
+            w.material.write_text(json.dumps(section))
+            prompt = render(w.ready())
+            [same] = [m["same_text"] for i in w.load("plan")["evidence"] for m in i.get("markers") or []]
+            assert f"Its target marker for this section: fp {marker_fp}, {basis[same]}." in prompt
+            assert [t for t in basis.values() if t in prompt] == [basis[same]]
+            return same
+
+        # A list without a `fingerprint-rule` line gives markers an `fp` and no `fp_rule`. `FP` and `fp` are
+        # rule 1 and rule 2 of one text.
+        for marker_fp, rule, same in ((FP, None, None), (fp[:12], None, None), ("0" * 12, None, None),
+                                      (FP, 1, None), (fp[:12], 2, True), ("0" * 12, 2, False)):
+            assert shown(data, marker_fp, rule) is same, (marker_fp, rule)
+        for marker_fp, same in ((FP, True), ("0" * 12, False)):
+            assert shown(material(w.roadmap_commit), marker_fp, None) is same, marker_fp
 
 
 def test_plan_from_the_command_line_alone():
