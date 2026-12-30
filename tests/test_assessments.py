@@ -97,6 +97,16 @@ def test_unknown_key_is_refused():
         raises(lambda: assessments.check_record(bad, reason), "unknown field")
 
 
+def test_context_is_recorded_from_fingerprint_rule_2():
+    context = "0123456789ab/ba9876543210"
+    rec, reason = record(fp_rule=2, context=context)
+    assert rec["context"] == context
+    text = assessments.render_file(AREA, [record(), (rec, reason)])
+    assert [r.get("context") for r, _ in assessments.parse(text)["records"]] == [None, context]
+    raises(lambda: record(fp_rule=2, context="0123456789ab"), "context")
+    raises(lambda: record(context=context), "a record of fp_rule 1 has no context")
+
+
 def test_duplicate_record_is_refused():
     entry = record()
     text = assessments.render_file(AREA, [entry, entry])

@@ -38,6 +38,8 @@ RECORD_KEYS = {
     "id", "section", "fp", "fp_rule", "roadmap_commit", "revision", "mathlib", "verdict",
     "evidence", "independent", "declarations", "auditor", "at",
 }
+# Only under a fingerprint rule that leaves out the text a section inherits.
+RECORD_OPTIONAL = {"context"}
 SECTION_KEYS = {"focus", "id"}
 EVIDENCE_KEYS = {"kind", "ref"}
 DECLARATION_KEYS = {"name", "in"}
@@ -52,6 +54,7 @@ _AREA_RE = re.compile(r"\A[A-Za-z0-9]+\Z")
 # The worker's section slug (`credits.Pair`), which is also a git ref component.
 _SLUG_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,199}\Z")
 _FP_RE = re.compile(r"\A[0-9a-f]{12,64}\Z")
+_CONTEXT_RE = re.compile(r"\A[0-9a-f]{12}/[0-9a-f]{12}\Z")
 _SHA_RE = re.compile(r"\A[0-9a-f]{40}\Z")
 _HEX64_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 _CREDIT_REF_RE = re.compile(r"\A(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
@@ -174,7 +177,7 @@ def check_reason(reason):
 def check_record(record, reason, area=None):
     """Hold one record to the schema. Returns the record. `area`, when given, is the roadmap whose
     file it sits in, which the section must belong to."""
-    _closed(record, RECORD_KEYS, set(), f"{RECORD_MARKER} record")
+    _closed(record, RECORD_KEYS, RECORD_OPTIONAL, f"{RECORD_MARKER} record")
     _closed(record["section"], SECTION_KEYS, set(), "the record's section")
     focus = _text(record["section"]["focus"], _AREA_RE, "section focus")
     slug = _text(record["section"]["id"], _SLUG_RE, "section id")
@@ -185,6 +188,10 @@ def check_record(record, reason, area=None):
     _text(record["fp"], _FP_RE, "fp")
     if type(record["fp_rule"]) is not int or record["fp_rule"] < 1:
         _fail(f"fp_rule must be a positive integer, got {record['fp_rule']!r}")
+    if "context" in record:
+        if record["fp_rule"] == 1:
+            _fail("a record of fp_rule 1 has no context: its fp covers the text the section inherits")
+        _text(record["context"], _CONTEXT_RE, "context")
     for key in ("roadmap_commit", "revision", "mathlib"):
         _text(record[key], _SHA_RE, key)
     verdict = record["verdict"]
@@ -242,7 +249,7 @@ def check_record(record, reason, area=None):
 
 
 def make_record(*, focus, slug, fp, fp_rule, roadmap_commit, revision, mathlib, verdict, auditor,
-                at, reason, evidence=(), independent=None, declarations=()):
+                at, reason, evidence=(), independent=None, declarations=(), context=None):
     """A checked record with its id, ready for `render_record`. `independent` is required when
     `evidence` is not empty; `independence` computes it from the evidence's authors."""
     record = {
@@ -251,6 +258,8 @@ def make_record(*, focus, slug, fp, fp_rule, roadmap_commit, revision, mathlib, 
         "verdict": verdict, "evidence": [dict(e) for e in evidence], "independent": independent,
         "declarations": [dict(d) for d in declarations], "auditor": auditor, "at": at,
     }
+    if context is not None:
+        record["context"] = context
     record["id"] = record_id(record, reason)
     return check_record(record, reason)
 
